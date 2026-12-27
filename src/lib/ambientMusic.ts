@@ -1,0 +1,173 @@
+/**
+ * Pure Web Audio API Moroccan Hijaz-scale Oud & Qanun Ambient Synthesizer.
+ * Works 100% offline with zero broken links or external network requests.
+ */
+
+const HIJAZ_FREQS = [
+  293.66, // D4
+  311.13, // Eb4
+  369.99, // F#4
+  392.00, // G4
+  440.00, // A4
+  466.16, // Bb4
+  523.25, // C5
+  587.33, // D5
+];
+
+const HIJAZ_PATTERNS = [
+  [0, 2, 3, 4, 3, 2, 0],
+  [4, 5, 6, 4, 3, 2, 0],
+  [0, 1, 3, 4, 7, 6, 4, 3],
+  [3, 4, 6, 7, 6, 4, 2, 0],
+];
+
+class MoroccanAmbientSynth {
+  private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private timer: number | null = null;
+  private playing = false;
+  private volume = 0.28;
+  private patternIdx = 0;
+  private noteIdx = 0;
+
+  private async getContext(): Promise<AudioContext | null> {
+    if (typeof window === "undefined") return null;
+    if (!this.ctx) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return null;
+      this.ctx = new AudioCtx();
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.setValueAtTime(0, this.ctx.currentTime);
+      this.masterGain.connect(this.ctx.destination);
+    }
+    if (this.ctx.state === "suspended") {
+      await this.ctx.resume();
+    }
+    return this.ctx;
+  }
+
+  private pluck(freq: number, time: number, duration = 2.4, amp = 0.18) {
+    const ctx = this.ctx;
+    const master = this.masterGain;
+    if (!ctx || !master) return;
+
+    const osc1 = ctx.createOscillator();
+    const osc2 = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+
+    osc1.type = "triangle";
+    osc1.frequency.setValueAtTime(freq, time);
+    osc1.frequency.exponentialRampToValueAtTime(freq * 1.002, time + 0.05);
+
+    osc2.type = "sine";
+    osc2.frequency.setValueAtTime(freq * 2, time);
+
+    filter.type = "lowpass";
+    filter.frequency.setValueAtTime(1400, time);
+    filter.frequency.exponentialRampToValueAtTime(350, time + duration);
+    filter.Q.setValueAtTime(1.5, time);
+
+    gain.gain.setValueAtTime(0.0001, time);
+    gain.gain.linearRampToValueAtTime(amp, time + 0.03);
+    gain.gain.exponentialRampToValueAtTime(0.0001, time + duration);
+
+    const osc2Gain = ctx.createGain();
+    osc2Gain.gain.setValueAtTime(0.2, time);
+
+    osc1.connect(filter);
+    osc2.connect(osc2Gain);
+    osc2Gain.connect(filter);
+    filter.connect(gain);
+    gain.connect(master);
+
+    osc1.start(time);
+    osc2.start(time);
+    osc1.stop(time + duration + 0.1);
+    osc2.stop(time + duration + 0.1);
+  }
+
+  public setVolume(vol: number) {
+    this.volume = Math.min(1, Math.max(0, vol));
+    if (this.ctx && this.masterGain && this.playing) {
+      const now = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setValueAtTime(this.masterGain.gain.value, now);
+      this.masterGain.gain.linearRampToValueAtTime(this.volume * 0.5, now + 0.15);
+    }
+  }
+
+  public async start(volume: number) {
+    this.volume = Math.min(1, Math.max(0, volume));
+    const ctx = await this.getContext();
+    if (!ctx || !this.masterGain) return;
+
+    this.playing = true;
+    const now = ctx.currentTime;
+    this.masterGain.gain.cancelScheduledValues(now);
+    this.masterGain.gain.setValueAtTime(this.masterGain.gain.value, now);
+    this.masterGain.gain.linearRampToValueAtTime(this.volume * 0.5, now + 0.8);
+
+    if (this.timer === null) {
+      const tick = () => {
+        if (!this.playing || !this.ctx) return;
+        const pattern = HIJAZ_PATTERNS[this.patternIdx % HIJAZ_PATTERNS.length];
+        const note = pattern[this.noteIdx % pattern.length];
+        const freq = HIJAZ_FREQS[note];
+        const nowTime = this.ctx.currentTime;
+
+        this.pluck(freq, nowTime, 2.6, 0.18);
+        if (this.noteIdx % 2 === 0) {
+          this.pluck(freq * 1.5, nowTime + 0.38, 1.8, 0.06);
+        }
+
+        this.noteIdx++;
+        if (this.noteIdx >= pattern.length) {
+          this.noteIdx = 0;
+          this.patternIdx = (this.patternIdx + 1) % HIJAZ_PATTERNS.length;
+        }
+
+        const nextMs = this.noteIdx === 0 ? 1800 : 900 + Math.random() * 450;
+        this.timer = window.setTimeout(tick, nextMs);
+      };
+      tick();
+    }
+  }
+
+  public stop() {
+    this.playing = false;
+    if (this.timer !== null) {
+      window.clearTimeout(this.timer);
+      this.timer = null;
+    }
+    if (this.ctx && this.masterGain) {
+      const now = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setValueAtTime(this.masterGain.gain.value, now);
+      this.masterGain.gain.linearRampToValueAtTime(0, now + 0.35);
+    }
+  }
+
+  public destroy() {
+    this.stop();
+    if (this.ctx) {
+      void this.ctx.close().catch(() => {});
+      this.ctx = null;
+      this.masterGain = null;
+    }
+  }
+
+  public async playVoiceTestChime() {
+    const ctx = await this.getContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    const notes = [293.66, 369.99, 440.00, 587.33];
+    notes.forEach((freq, idx) => {
+      this.pluck(freq, now + idx * 0.22, 2.2, 0.25);
+    });
+  }
+}
+
+export const ambientMusic = new MoroccanAmbientSynth();
