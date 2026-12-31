@@ -1,10 +1,10 @@
 import { GoogleGenAI } from "@google/genai";
 
 export default async function handler(req: any, res: any) {
-  if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
+  if (req.method !== "POST") return res.status(405).json({ ok: false, error: "Method not allowed" });
   try {
     const apiKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
-    if (!apiKey) return res.status(500).json({ error: "Missing GEMINI_API_KEY" });
+    if (!apiKey) return res.status(500).json({ ok: false, error: "Missing GEMINI_API_KEY" });
 
     const ai = new GoogleGenAI({ apiKey });
     const body = req.body || {};
@@ -30,14 +30,29 @@ export default async function handler(req: any, res: any) {
       },
     });
 
+    const answer = response.text || "";
+
+    // If the frontend expects Server-Sent Events (streaming), stream the text chunks cleanly
+    if (req.headers.accept?.includes("text/event-stream") || body.stream) {
+      res.setHeader("Content-Type", "text/event-stream");
+      res.setHeader("Cache-Control", "no-cache");
+      res.setHeader("Connection", "keep-alive");
+      res.write(`data: ${JSON.stringify({ type: "text", text: answer, delta: answer, content: answer })}\n\n`);
+      res.write(`data: ${JSON.stringify({ type: "done", text: answer })}\n\n`);
+      return res.end();
+    }
+
     return res.status(200).json({
-      text: response.text,
-      reply: response.text,
-      message: response.text,
+      ok: true,
+      text: answer,
+      reply: answer,
+      content: answer,
+      message: answer,
+      data: { text: answer, reply: answer },
       candidates: response.candidates,
       functionCalls: response.functionCalls,
     });
   } catch (err: any) {
-    return res.status(500).json({ error: err?.message || "Server error" });
+    return res.status(500).json({ ok: false, error: err?.message || "Server error" });
   }
 }
