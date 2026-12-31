@@ -2,7 +2,7 @@ import type { SpeechLang } from "../types";
 
 export function stripMarkdownForSpeech(raw: string, maxChars = 1400): string {
   const cleaned = raw
-    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/```[\s\(\S\)]*?```/g, " ")
     .replace(/`([^`]+)`/g, "$1")
     .replace(/\[([^\]]+)\]\((?:https?:\/\/|\/)[^)]+\)/g, "$1")
     .replace(/^#{1,6}\s+/gm, "")
@@ -44,45 +44,17 @@ export function stopBrowserSpeech(): void {
   }
 }
 
-export function pcmBase64ToWavUrl(base64Data: string): string {
-  const binaryString = atob(base64Data);
-  const len = binaryString.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i++) {
-    bytes[i] = binaryString.charCodeAt(i);
-  }
-
-  const sampleRate = 24000;
-  const channels = 1;
-  const bitsPerSample = 16;
-  const byteRate = (sampleRate * channels * bitsPerSample) / 8;
-  const blockAlign = (channels * bitsPerSample) / 8;
-  const dataSize = bytes.length;
-  const chunkSize = 36 + dataSize;
-
-  const header = new ArrayBuffer(44);
-  const view = new DataView(header);
-
-  // "RIFF"
-  view.setUint8(0, 0x52); view.setUint8(1, 0x49); view.setUint8(2, 0x46); view.setUint8(3, 0x46);
-  view.setUint32(4, chunkSize, true);
-  // "WAVE"
-  view.setUint8(8, 0x57); view.setUint8(9, 0x41); view.setUint8(10, 0x56); view.setUint8(11, 0x45);
-  // "fmt "
-  view.setUint8(12, 0x66); view.setUint8(13, 0x6d); view.setUint8(14, 0x74); view.setUint8(15, 0x20);
-  view.setUint32(16, 16, true); // SubChunk1Size (16 for PCM)
-  view.setUint16(20, 1, true);  // AudioFormat (1 for PCM)
-  view.setUint16(22, channels, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, byteRate, true);
-  view.setUint16(32, blockAlign, true);
-  view.setUint16(34, bitsPerSample, true);
-  // "data"
-  view.setUint8(36, 0x64); view.setUint8(37, 0x61); view.setUint8(38, 0x74); view.setUint8(39, 0x61);
-  view.setUint32(40, dataSize, true);
-
-  const wavBlob = new Blob([header, bytes], { type: "audio/wav" });
-  return URL.createObjectURL(wavBlob);
+export function getFemaleVoices(): SpeechSynthesisVoice[] {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) return [];
+  const maleKeywords = [
+    "male", "david", "mark", "george", "daniel", "thomas", "paul",
+    "maged", "tarik", "naayf", "hamed", "guy", "james", "richard",
+    "alex", "henri", "remy", "claude", "antoine", "mehdi", "youssef"
+  ];
+  return window.speechSynthesis.getVoices().filter((v) => {
+    const lower = v.name.toLowerCase();
+    return !maleKeywords.some((m) => lower.includes(m));
+  });
 }
 
 export interface BrowserSpeechOptions {
@@ -100,62 +72,56 @@ export function speakWithBrowserFallback(
   options: BrowserSpeechOptions
 ): boolean {
   const spokenText = stripMarkdownForSpeech(text, 2200);
-  if (!spokenText) {
+  if (!spokenText || typeof window === "undefined" || !("speechSynthesis" in window)) {
     options.onEnd?.();
     return false;
   }
 
   stopBrowserSpeech();
-  options.onStart?.();
 
-  fetch("/api/tts", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      text: spokenText,
-      lang: options.lang || "en-US",
-    }),
-    signal: AbortSignal.timeout(35000),
-  })
-    .then(async (res) => {
-      const data = (await res.json()) as { ok?: boolean; audioDataUrl?: string; error?: string };
-      if (!res.ok || !data.ok || !data.audioDataUrl) {
-        throw new Error(data.error || "Failed to generate spoken audio via Gemini.");
-      }
+  const utterance = new SpeechSynthesisUtterance(spokenText);
 
-      let audioUrl = data.audioDataUrl;
-      if (audioUrl.startsWith("data:")) {
-        const commaIdx = audioUrl.indexOf(",");
-        if (commaIdx !== -1) {
-          const mimePart = audioUrl.slice(5, commaIdx);
-          const base64Part = audioUrl.slice(commaIdx + 1);
-          if (!mimePart.includes("wav") && !mimePart.includes("mp3")) {
-            audioUrl = pcmBase64ToWavUrl(base64Part);
-          }
-        }
-      }
+  // Auto-detect Arabic, French, or English from the text itself
+  const isArabic = /[\u0600-\u06FF]/.test(spokenText);
+  const isFrench = /[éèêëàâùûüôîïç]/i.test(spokenText);
+  const detectedLang = isArabic ? "ar-SA" : isFrench ? "fr-FR" : options.lang || "en-US";
 
-      const audio = new Audio(audioUrl);
-      audio.playbackRate = Math.min(1.5, Math.max(0.7, options.rate ?? 1.0));
-      audio.onended = () => options.onEnd?.();
-      audio.onerror = () => {
-        options.onEnd?.();
-        options.onError?.("Error playing generated audio.");
-      };
-      await audio.play();
-    })
-    .catch((err) => {
-      options.onEnd?.();
-      options.onError?.(err instanceof Error ? err.message : String(err));
-    });
+  utterance.lang = detectedLang;
+  utterance.rate = Math.min(1.5, Math.max(0.7, options.rate ?? 1.0));
+  utterance.pitch = Math.min(1.3, Math.max(0.7, options.pitch ?? 1.06));
 
+  const femaleVoices = getFemaleVoices();
+  if (options.voiceName && options.voiceName !== "auto") {
+    const chosen = femaleVoices.find((v) => v.name === options.voiceName || v.voiceURI === options.voiceName);
+    if (chosen) utterance.voice = chosen;
+  } else {
+    const langPrefix = detectedLang.slice(0, 2).toLowerCase();
+    const preferredFemaleRegex = /female|zira|aria|jenny|samantha|google|salma|laila|amira|hortense|denise|julie|elise|natural/i;
+    const matchingVoice =
+      femaleVoices.find((v) => v.lang.toLowerCase().startsWith(langPrefix) && preferredFemaleRegex.test(v.name)) ||
+      femaleVoices.find((v) => v.lang.toLowerCase().startsWith(langPrefix));
+    if (matchingVoice) utterance.voice = matchingVoice;
+  }
+
+  utterance.onstart = () => options.onStart?.();
+  utterance.onend = () => options.onEnd?.();
+  utterance.onerror = (e) => {
+    options.onEnd?.();
+    if (e.error !== "interrupted" && e.error !== "canceled") {
+      options.onError?.(`Speech error: ${e.error}`);
+    }
+  };
+
+  window.speechSynthesis.speak(utterance);
   return true;
 }
 
 export async function synthesizeSpeechWithClone(
   _text: string,
-  _audioBlobOrUrl?: any,
+  _audioBlobOrUrl?: unknown,
   _signal?: AbortSignal
 ): Promise<{ ok: boolean; audioDataUrl?: string; fallback?: boolean }> {
   return { ok: false, fallback: true };
 }
+
+
