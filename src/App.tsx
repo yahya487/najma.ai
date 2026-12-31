@@ -610,10 +610,15 @@ export default function App() {
                 )
               );
             }
-          } else if (event.type === "delta" && event.text) {
-            receivedAnyOutput = true;
-            setStatusMessage(null);
-            enqueueChunk(event.text);
+               } else if (
+         (event.type === "delta" && event.text) ||
+         (!event.type && (event.text || event.reply || event.content || event.message))
+       ) {
+         const replyText = event.text || event.reply || event.content || event.message;
+         receivedAnyOutput = true;
+         setStatusMessage(null);
+         enqueueChunk(replyText);
+
           } else if (
             event.type === "slides" &&
             Array.isArray(event.slides) &&
