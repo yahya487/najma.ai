@@ -19,13 +19,14 @@ import type {
   AudioClipConfig,
   ImageStyle,
   NajmaSettings,
+  PersonalityPreset,
   PptxTheme,
   ResponseStyle,
   SpeechLang,
   VoiceCloneConfig,
   ZelligeTheme,
 } from "../types";
-import { speakWithBrowserFallback, synthesizeSpeechWithClone } from "../lib/voice";
+import { getFemaleVoices, speakWithBrowserFallback } from "../lib/voice";
 import { ambientMusic } from "../lib/ambientMusic";
 
 type SettingsTab = "general" | "brain" | "voice" | "creations" | "data";
@@ -329,6 +330,38 @@ export function SettingsModal({
               </div>
 
               <div className="space-y-2">
+                <p className="text-xs font-semibold text-[#0F3D68]">Personality Preset</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {(
+                    [
+                      ["default", "Default Najma", "Warm, balanced, articulate, and helpful."],
+                      ["concise", "Concise & Direct", "Short answers, no fluff."],
+                      ["teacher", "Patient Teacher", "Step-by-step explanations and analogies."],
+                      ["creative", "Creative & Playful", "Imaginative and poetic tone."],
+                      ["genius", "Strict Coder / Genius", "Rigorous math, code, and logical analysis."],
+                    ] as Array<[PersonalityPreset, string, string]>
+                  ).map(([id, label, desc]) => {
+                    const active = (settings.personalityPreset || "default") === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => onChangeSettings({ personalityPreset: id })}
+                        className={`text-left p-3 rounded-xl border transition-all cursor-pointer ${
+                          active
+                            ? "border-[#D4AF37] bg-[#FAF4E0]/80 ring-2 ring-[#D4AF37]/30"
+                            : "border-[#D4AF37]/30 bg-white hover:bg-[#FAF7EE]"
+                        }`}
+                      >
+                        <p className="text-xs font-semibold text-[#0F3D68]">{label}</p>
+                        <p className="text-[11px] text-[#607590] mt-1">{desc}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-2">
                 <p className="text-xs font-semibold text-[#0F3D68]">Zellige Theme</p>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   {THEMES.map((t) => {
@@ -565,129 +598,13 @@ export function SettingsModal({
 
           {tab === "voice" && (
             <>
-              <div className="space-y-2">
-                <p className="text-xs font-semibold text-[#0F3D68]">Voice Mode</p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => onChangeSettings({ voiceMode: "cloned" })}
-                    className={`text-left p-3 rounded-xl border cursor-pointer transition-all ${
-                      settings.voiceMode === "cloned"
-                        ? "border-[#D4AF37] bg-[#FAF4E0]/80 ring-2 ring-[#D4AF37]/30"
-                        : "border-[#D4AF37]/30 bg-white hover:bg-[#FAF7EE]"
-                    }`}
-                  >
-                    <p className="text-xs font-semibold text-[#0F3D68]">
-                      Custom Cloned Voice
-                    </p>
-                    <p className="text-[11px] text-[#607590] mt-0.5">
-                      Use your uploaded ~15s audio clip via F5-TTS.
-                    </p>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onChangeSettings({ voiceMode: "browser" })}
-                    className={`text-left p-3 rounded-xl border cursor-pointer transition-all ${
-                      settings.voiceMode === "browser"
-                        ? "border-[#D4AF37] bg-[#FAF4E0]/80 ring-2 ring-[#D4AF37]/30"
-                        : "border-[#D4AF37]/30 bg-white hover:bg-[#FAF7EE]"
-                    }`}
-                  >
-                    <p className="text-xs font-semibold text-[#0F3D68]">
-                      Built-in Browser Voices
-                    </p>
-                    <p className="text-[11px] text-[#607590] mt-0.5">
-                      Instant, offline speech synthesis on your device.
-                    </p>
-                  </button>
-                </div>
-              </div>
-
-              {/* Cloned Voice Uploader */}
-              <div className="p-4 rounded-xl border border-[#D4AF37]/38 bg-[#FAF6EC] space-y-3">
-                <p className="text-xs font-semibold text-[#0F3D68]">
-                  Cloned Voice Sample (.wav / .mp3)
-                </p>
-                <input
-                  ref={cloneInputRef}
-                  type="file"
-                  accept=".wav,.mp3,audio/wav,audio/mpeg,audio/mp3,audio/ogg,audio/m4a"
-                  className="hidden"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    e.target.value = "";
-                    if (!file) return;
-                    setAudioError(null);
-                    readAudioFile(
-                      file,
-                      (clip) => {
-                        onChangeVoiceClone({
-                          ...clip,
-                          refText: voiceClone?.refText || "",
-                        });
-                        onChangeSettings({ voiceMode: "cloned" });
-                      },
-                      setAudioError
-                    );
-                  }}
-                />
-
-                {voiceClone ? (
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white border border-[#D4AF37]/35 text-xs">
-                      <span className="truncate font-medium text-[#0F3D68]">
-                        {voiceClone.name}
-                      </span>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => cloneInputRef.current?.click()}
-                          className="text-[#0F3D68] hover:underline cursor-pointer"
-                        >
-                          Replace
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onChangeVoiceClone(null)}
-                          aria-label="Delete voice clip"
-                          className="p-1 text-[#C85A32] hover:bg-[#FAECE6] rounded cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                    <audio controls src={previewCloneSrc} className="w-full h-9" />
-                    <input
-                      type="text"
-                      value={voiceClone.refText}
-                      onChange={(e) =>
-                        onChangeVoiceClone({ ...voiceClone, refText: e.target.value })
-                      }
-                      placeholder="Optional transcript spoken in the clip"
-                      className="w-full h-9 rounded-lg border border-[#D4AF37]/35 bg-white px-3 text-xs text-[#12263A] placeholder:text-[#8697AA]"
-                    />
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => cloneInputRef.current?.click()}
-                    className="w-full py-4 px-3 rounded-xl border-2 border-dashed border-[#D4AF37]/55 bg-white/70 hover:bg-white flex flex-col items-center gap-1.5 text-center cursor-pointer"
-                  >
-                    <Upload className="w-4 h-4 text-[#0F3D68]" />
-                    <span className="text-xs font-medium text-[#0F3D68]">
-                      Upload a 15-second voice clip
-                    </span>
-                  </button>
-                )}
-              </div>
-
-              {/* Built-in browser voice dropdown */}
+              {/* Natural Female Browser Voice dropdown */}
               <div className="space-y-1.5">
                 <label
                   htmlFor="settings-browser-voice"
                   className="block text-xs font-semibold text-[#0F3D68]"
                 >
-                  Built-in Browser Voice
+                  Natural Female Voice
                 </label>
                 <select
                   id="settings-browser-voice"
@@ -697,8 +614,8 @@ export function SettingsModal({
                   }
                   className="w-full h-10 rounded-xl border border-[#D4AF37]/42 bg-white px-3 text-xs text-[#12263A] focus:outline-none focus:ring-2 focus:ring-[#6050DC]/35"
                 >
-                  <option value="">Automatic best voice</option>
-                  {voices.map((v) => (
+                  <option value="">Automatic Best Female Voice</option>
+                  {getFemaleVoices().map((v) => (
                     <option key={`${v.name}-${v.lang}`} value={v.name}>
                       {v.name} ({v.lang})
                     </option>

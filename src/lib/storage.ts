@@ -36,6 +36,14 @@ export function loadSettings(): NajmaSettings {
         typeof parsed.customInstructions === "string"
           ? parsed.customInstructions
           : DEFAULT_SETTINGS.customInstructions,
+      personalityPreset:
+        parsed.personalityPreset === "default" ||
+        parsed.personalityPreset === "concise" ||
+        parsed.personalityPreset === "teacher" ||
+        parsed.personalityPreset === "creative" ||
+        parsed.personalityPreset === "genius"
+          ? parsed.personalityPreset
+          : DEFAULT_SETTINGS.personalityPreset,
       responseStyle:
         parsed.responseStyle === "balanced" ||
         parsed.responseStyle === "concise" ||

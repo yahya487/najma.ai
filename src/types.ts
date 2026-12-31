@@ -65,6 +65,14 @@ export interface AudioClipConfig {
   data: string; // base64 without data URL prefix
 }
 
+export type PersonalityPreset = "default" | "concise" | "teacher" | "creative" | "genius";
+
+export interface ArtifactDoc {
+  title: string;
+  code: string;
+  introMessage?: string;
+}
+
 export type ZelligeTheme = "fez" | "emerald" | "midnight";
 export type ResponseStyle = "balanced" | "concise" | "teacher";
 export type VoiceMode = "cloned" | "browser";
@@ -78,6 +86,7 @@ export interface NajmaSettings {
   zelligeOpacity: number; // 0.25 to 1.0
   seasonalAnimations: boolean;
   customInstructions: string;
+  personalityPreset: PersonalityPreset;
   responseStyle: ResponseStyle;
   deepThinking: boolean;
   voiceMode: VoiceMode;
@@ -97,6 +106,7 @@ export const DEFAULT_SETTINGS: NajmaSettings = {
   zelligeOpacity: 0.92,
   seasonalAnimations: true,
   customInstructions: "",
+  personalityPreset: "default",
   responseStyle: "balanced",
   deepThinking: false,
   voiceMode: "browser",
@@ -132,6 +142,7 @@ export interface ChatMessage {
   slideDeck?: SlideDeck;
   pdfDoc?: PdfDocument;
   videoProject?: VideoProject;
+  artifact?: ArtifactDoc;
   thinking?: string;
   codeSteps?: CodeExecutionStep[];
   sources?: WebSource[];

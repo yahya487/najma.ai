@@ -214,6 +214,38 @@ function isVideoRequest(text: string): boolean {
   return VIDEO_REQUEST_REGEX.test(text);
 }
 
+const CREATE_ARTIFACT_TOOL = {
+  type: "function" as const,
+  name: "create_artifact",
+  description:
+    "Create a complete, self-contained, playable HTML/CSS/JS game (such as Snake, Tic-Tac-Toe, Flappy Bird, Memory Match, Quiz) or interactive web app / simulator. Use when the user asks to create, build, code, or program a game or interactive app.",
+  parameters: {
+    type: "object",
+    properties: {
+      title: {
+        type: "string",
+        description: "Catchy title for the game or interactive app.",
+      },
+      introMessage: {
+        type: "string",
+        description: "A brief, warm 1-sentence message introducing the game/app in the same language the user wrote in.",
+      },
+      code: {
+        type: "string",
+        description: "Complete, valid, self-contained HTML document including internal CSS (<style>) and JavaScript (<script>) for the game or interactive app, ready to run in an iframe.",
+      },
+    },
+    required: ["title", "code"],
+  },
+};
+
+const ARTIFACT_REQUEST_REGEX =
+  /\b(make|create|build|generate|code|program|develop|design)\b.{0,45}\b(game|jeu|لعبة|snake|tetris|pong|flappy|tic[- ]tac[- ]toe|quiz|calculator|simulator|app|application|canvas|sandbox)\b|\b(playable\s+game|interactive\s+app|artifact)\b/i;
+
+function isArtifactRequest(text: string): boolean {
+  return ARTIFACT_REQUEST_REGEX.test(text);
+}
+
 let googleSearchCooldownUntil = 0;
 
 const HARD_TASK_REGEX =
@@ -1108,6 +1140,7 @@ async function startServer() {
         settings?: {
           userName?: unknown;
           customInstructions?: unknown;
+          personalityPreset?: unknown;
           responseStyle?: unknown;
           deepThinking?: unknown;
           imageStyle?: unknown;
@@ -1122,6 +1155,10 @@ async function startServer() {
         typeof clientSettings?.customInstructions === "string"
           ? clientSettings.customInstructions.trim().slice(0, 1200)
           : "";
+      const personalityPreset =
+        typeof clientSettings?.personalityPreset === "string"
+          ? clientSettings.personalityPreset
+          : "default";
       const responseStyle =
         clientSettings?.responseStyle === "concise" ||
         clientSettings?.responseStyle === "teacher"
@@ -1134,11 +1171,12 @@ async function startServer() {
           : "photo";
 
       const latestUserText = lastMessage.text || "";
-      const explicitVideoRequest = isVideoRequest(latestUserText);
-      const explicitPdfRequest = !explicitVideoRequest && isPdfRequest(latestUserText);
+      const explicitArtifactRequest = isArtifactRequest(latestUserText);
+      const explicitVideoRequest = !explicitArtifactRequest && isVideoRequest(latestUserText);
+      const explicitPdfRequest = !explicitArtifactRequest && !explicitVideoRequest && isPdfRequest(latestUserText);
       const explicitDeckRequest =
-        !explicitVideoRequest && !explicitPdfRequest && isPresentationRequest(latestUserText);
-      const isSpecialCreation = explicitVideoRequest || explicitPdfRequest || explicitDeckRequest;
+        !explicitArtifactRequest && !explicitVideoRequest && !explicitPdfRequest && isPresentationRequest(latestUserText);
+      const isSpecialCreation = explicitArtifactRequest || explicitVideoRequest || explicitPdfRequest || explicitDeckRequest;
 
       // Adaptive thinking: instant minimal thinking for simple chats;
       // deep thinking only for hard tasks or when manually forced ON in Settings.
@@ -1153,6 +1191,9 @@ async function startServer() {
         Date.now() >= googleSearchCooldownUntil;
 
       const buildToolsList = (includeSearch: boolean) => {
+        if (explicitArtifactRequest) {
+          return [CREATE_ARTIFACT_TOOL];
+        }
         if (explicitVideoRequest) {
           return [CREATE_VIDEO_TOOL];
         }
@@ -1175,6 +1216,16 @@ async function startServer() {
       const extraRules: string[] = [];
       if (userName) {
         extraRules.push(`The user's name is ${userName}. Address them warmly by name when natural.`);
+      }
+      const personalityInstructions: Record<string, string> = {
+        default: "Personality: Warm, balanced, articulate, and helpful.",
+        concise: "Personality: Extremely concise, direct, and to the point. No unnecessary fluff.",
+        teacher: "Personality: Patient, educational teacher. Break everything down step by step with clear analogies and examples.",
+        creative: "Personality: Highly imaginative, poetic, vivid, and creative.",
+        genius: "Personality: Supreme 'Beyond the Limits' genius level. Rigorous, mathematically precise, analytical, infallible, and deep.",
+      };
+      if (personalityInstructions[personalityPreset]) {
+        extraRules.push(personalityInstructions[personalityPreset]);
       }
       if (responseStyle === "concise") {
         extraRules.push("Response style: Be crisp, direct, and concise while staying accurate.");
@@ -1381,6 +1432,51 @@ async function startServer() {
       }
 
       if (clientClosed) {
+        return;
+      }
+
+      // Check if Gemini automatically triggered create_artifact
+      const artifactCall = Array.from(pendingToolCalls.values()).find(
+        (c) => c.name === "create_artifact"
+      );
+
+      if (artifactCall) {
+        let args: Record<string, unknown> = {};
+        if (artifactCall.argsBuffer.trim()) {
+          try {
+            args = JSON.parse(artifactCall.argsBuffer) as Record<string, unknown>;
+          } catch (parseErr) {
+            console.error("[/api/chat] Invalid artifact tool arguments JSON:", parseErr);
+          }
+        } else if (
+          artifactCall.initialArgs &&
+          typeof artifactCall.initialArgs === "object"
+        ) {
+          args = artifactCall.initialArgs as Record<string, unknown>;
+        }
+
+        const title =
+          typeof args.title === "string" && args.title.trim()
+            ? args.title.trim()
+            : "Interactive Artifact";
+        const code =
+          typeof args.code === "string" && args.code.trim()
+            ? args.code.trim()
+            : "<html><body><h1>Interactive App</h1></body></html>";
+        const introMessage =
+          typeof args.introMessage === "string" && args.introMessage.trim()
+            ? args.introMessage.trim()
+            : `Here is **${title}**. You can play the game or test the interactive app live right below using the Preview and Code tabs!`;
+
+        if (!clientClosed && !res.writableEnded) {
+          if (!emittedText) {
+            writeSseEvent(res, { type: "delta", text: introMessage });
+            emittedText = true;
+          }
+          writeSseEvent(res, { type: "artifact", title, code, introMessage });
+          writeSseEvent(res, { type: "done" });
+          res.end();
+        }
         return;
       }
 
