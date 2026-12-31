@@ -20,6 +20,19 @@ export function loadSettings(): NajmaSettings {
     const parsed = JSON.parse(raw) as Partial<NajmaSettings>;
     return {
       userName: typeof parsed.userName === "string" ? parsed.userName : DEFAULT_SETTINGS.userName,
+      userBirthday:
+        parsed.userBirthday &&
+        typeof parsed.userBirthday.month === "number" &&
+        typeof parsed.userBirthday.day === "number" &&
+        parsed.userBirthday.month >= 1 &&
+        parsed.userBirthday.month <= 12 &&
+        parsed.userBirthday.day >= 1 &&
+        parsed.userBirthday.day <= 31
+          ? {
+              month: Math.round(parsed.userBirthday.month),
+              day: Math.round(parsed.userBirthday.day),
+            }
+          : DEFAULT_SETTINGS.userBirthday,
       theme:
         parsed.theme === "fez" || parsed.theme === "emerald" || parsed.theme === "midnight"
           ? parsed.theme
@@ -32,6 +45,26 @@ export function loadSettings(): NajmaSettings {
         typeof parsed.seasonalAnimations === "boolean"
           ? parsed.seasonalAnimations
           : DEFAULT_SETTINGS.seasonalAnimations,
+      seasonMode:
+        parsed.seasonMode === "auto" ||
+        parsed.seasonMode === "winter" ||
+        parsed.seasonMode === "spring" ||
+        parsed.seasonMode === "summer" ||
+        parsed.seasonMode === "autumn"
+          ? parsed.seasonMode
+          : DEFAULT_SETTINGS.seasonMode,
+      eventMode:
+        parsed.eventMode === "auto" ||
+        parsed.eventMode === "morocco-match" ||
+        parsed.eventMode === "ramadan" ||
+        parsed.eventMode === "eid-al-fitr" ||
+        parsed.eventMode === "eid-al-adha" ||
+        parsed.eventMode === "arafah" ||
+        parsed.eventMode === "islamic-new-year" ||
+        parsed.eventMode === "mawlid" ||
+        parsed.eventMode === "morocco-national"
+          ? parsed.eventMode
+          : DEFAULT_SETTINGS.eventMode,
       customInstructions:
         typeof parsed.customInstructions === "string"
           ? parsed.customInstructions
@@ -76,6 +109,32 @@ export function loadSettings(): NajmaSettings {
         parsed.speechLang === "ar-MA"
           ? parsed.speechLang
           : DEFAULT_SETTINGS.speechLang,
+      geminiVoice:
+        parsed.geminiVoice === "Kore" ||
+        parsed.geminiVoice === "Zephyr" ||
+        parsed.geminiVoice === "Puck" ||
+        parsed.geminiVoice === "Charon" ||
+        parsed.geminiVoice === "Fenrir"
+          ? parsed.geminiVoice
+          : DEFAULT_SETTINGS.geminiVoice,
+      geminiAccent:
+        parsed.geminiAccent === "auto" ||
+        parsed.geminiAccent === "en-US" ||
+        parsed.geminiAccent === "en-GB" ||
+        parsed.geminiAccent === "fr-FR" ||
+        parsed.geminiAccent === "ar-MA" ||
+        parsed.geminiAccent === "ar-EG"
+          ? parsed.geminiAccent
+          : DEFAULT_SETTINGS.geminiAccent,
+      geminiStyle:
+        parsed.geminiStyle === "natural" ||
+        parsed.geminiStyle === "warm" ||
+        parsed.geminiStyle === "energetic" ||
+        parsed.geminiStyle === "calm" ||
+        parsed.geminiStyle === "teacher" ||
+        parsed.geminiStyle === "storyteller"
+          ? parsed.geminiStyle
+          : DEFAULT_SETTINGS.geminiStyle,
       autoSpeak:
         typeof parsed.autoSpeak === "boolean"
           ? parsed.autoSpeak

@@ -1,6 +1,6 @@
 {
   "name": "Najma",
-  "description": "A serene AI chat workspace framed by subtle blue and gold Moroccan Zellige geometry, powered by Gemini.",
+  "description": "A serene AI chat workspace framed by subtle blue and gold Moroccan Zellige geometry — Beyond the Limits.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

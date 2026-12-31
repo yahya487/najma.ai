@@ -49,9 +49,11 @@ import {
 import {
   speakWithBrowserFallback,
   stopBrowserSpeech,
-  synthesizeSpeechWithClone,
+  synthesizeGeminiSpeech,
 } from "./lib/voice";
-import { ambientMusic } from "./lib/ambientMusic";
+import { ambientMusic, birthdayMusic } from "./lib/ambientMusic";
+import { resolveSeason } from "./lib/season";
+import { resolveActiveEvent, type LiveMatchInfo } from "./lib/events";
 import { ZelligeBackground } from "./components/ZelligeBackground";
 import { NajmaMark } from "./components/NajmaMark";
 import { MarkdownContent } from "./components/MarkdownContent";
@@ -60,6 +62,7 @@ import { ConversationDrawer } from "./components/ConversationDrawer";
 import { SlideDeckPreview } from "./components/SlideDeckPreview";
 import { PdfPreviewCard } from "./components/PdfPreviewCard";
 import { VideoProjectCard } from "./components/VideoProjectCard";
+import { ArtifactCard } from "./components/ArtifactCard";
 import { SettingsModal } from "./components/SettingsModal";
 import { SeasonalIdleOverlay } from "./components/SeasonalIdleOverlay";
 import { BirthdayBanner, BirthdayConfetti } from "./components/BirthdayBanner";
@@ -77,10 +80,6 @@ function getGreeting(): string {
   if (hour < 12) return "Good morning";
   if (hour < 18) return "Good afternoon";
   return "Good evening";
-}
-
-function isOwnerBirthday(date: Date): boolean {
-  return date.getMonth() === 11 && date.getDate() === 18;
 }
 
 export default function App() {
@@ -101,11 +100,11 @@ export default function App() {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const [isBirthdayToday, setIsBirthdayToday] = useState(() =>
-    isOwnerBirthday(new Date())
-  );
-  const [birthdayPreview, setBirthdayPreview] = useState(false);
-  const [birthdayDismissed, setBirthdayDismissed] = useState(false);
+  const [todayTick, setTodayTick] = useState(() => new Date().toDateString());
+  const [liveMatch, setLiveMatch] = useState<LiveMatchInfo | null>(null);
+  const [eventDismissedKey, setEventDismissedKey] = useState<string | null>(null);
+  const [birthdayMusicPlaying, setBirthdayMusicPlaying] = useState(false);
+  const birthdayMusicOptedOutRef = useRef(false);
 
   const [settings, setSettings] = useState<NajmaSettings>(() => loadSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -130,9 +129,28 @@ export default function App() {
   settingsRef.current = settings;
   const speakMessageRef = useRef<((msg: ChatMessage) => Promise<void>) | null>(null);
 
+  const activeEvent = useMemo(() => {
+    const resolved = resolveActiveEvent(
+      settings.eventMode,
+      settings.userBirthday,
+      settings.userName,
+      liveMatch,
+      new Date()
+    );
+    if (!resolved) return null;
+    if (!settings.seasonalAnimations && resolved.id !== "birthday") return null;
+    return resolved;
+    // todayTick refreshes date-based events cleanly at midnight
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.eventMode, settings.userBirthday, settings.userName, settings.seasonalAnimations, liveMatch, todayTick]);
+
+  const isBirthdayToday = activeEvent?.id === "birthday";
+  const showEventBanner = Boolean(activeEvent) && eventDismissedKey !== `${activeEvent?.id}-${todayTick}`;
+
   useEffect(() => {
     saveSettings(settings);
     ambientMusic.setVolume(settings.bgMusicVolume);
+    birthdayMusic.setVolume(settings.bgMusicVolume);
   }, [settings]);
 
   useEffect(() => {
@@ -150,13 +168,82 @@ export default function App() {
     saveVideoMusicTrack(videoMusicTrack);
   }, [videoMusicTrack]);
 
+  // Check for live Morocco National Team match day on mount and every 3 hours
   useEffect(() => {
+    let cancelled = false;
+    const checkLiveMatch = async () => {
+      try {
+        const res = await fetch("/api/live-event");
+        if (!res.ok) return;
+        const data = (await res.json()) as LiveMatchInfo;
+        if (!cancelled && data && typeof data.matchDay === "boolean") {
+          setLiveMatch(data);
+        }
+      } catch {
+        // Offline or unreachable — fall back quietly to calendar/season
+      }
+    };
+    void checkLiveMatch();
+    const interval = window.setInterval(checkLiveMatch, 3 * 60 * 60 * 1000);
     return () => {
-      ambientMusic.destroy();
+      cancelled = true;
+      window.clearInterval(interval);
     };
   }, []);
 
+  // Gentle Happy Birthday music auto-start on user's first gesture when it's a birthday
+  useEffect(() => {
+    if (!isBirthdayToday) {
+      birthdayMusic.stop();
+      setBirthdayMusicPlaying(false);
+      return;
+    }
+    const tryAutoPlay = async () => {
+      if (birthdayMusicOptedOutRef.current) return;
+      const started = await birthdayMusic.start(settingsRef.current.bgMusicVolume);
+      if (started) {
+        setBirthdayMusicPlaying(true);
+        window.removeEventListener("pointerdown", tryAutoPlay);
+        window.removeEventListener("keydown", tryAutoPlay);
+      }
+    };
+    void tryAutoPlay();
+    window.addEventListener("pointerdown", tryAutoPlay, { passive: true });
+    window.addEventListener("keydown", tryAutoPlay, { passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", tryAutoPlay);
+      window.removeEventListener("keydown", tryAutoPlay);
+    };
+  }, [isBirthdayToday]);
+
+  useEffect(() => {
+    return () => {
+      ambientMusic.destroy();
+      birthdayMusic.destroy();
+    };
+  }, []);
+
+  const handleToggleBirthdayMusic = useCallback(() => {
+    setBirthdayMusicPlaying((prev) => {
+      const next = !prev;
+      if (next) {
+        birthdayMusicOptedOutRef.current = false;
+        ambientMusic.stop();
+        setMusicPlaying(false);
+        void birthdayMusic.start(settingsRef.current.bgMusicVolume);
+      } else {
+        birthdayMusicOptedOutRef.current = true;
+        birthdayMusic.stop();
+      }
+      return next;
+    });
+  }, []);
+
   const handleToggleMusic = useCallback(() => {
+    if (isBirthdayToday) {
+      handleToggleBirthdayMusic();
+      return;
+    }
     setMusicPlaying((prev) => {
       const next = !prev;
       if (next) {
@@ -166,7 +253,7 @@ export default function App() {
       }
       return next;
     });
-  }, [bgMusicTrack]);
+  }, [isBirthdayToday, handleToggleBirthdayMusic]);
 
   const handleUpdateSettings = useCallback((patch: Partial<NajmaSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
@@ -174,20 +261,11 @@ export default function App() {
 
   useEffect(() => {
     const checkDate = () => {
-      setIsBirthdayToday(isOwnerBirthday(new Date()));
+      const nextKey = new Date().toDateString();
+      setTodayTick((prev) => (prev !== nextKey ? nextKey : prev));
     };
     const interval = window.setInterval(checkDate, 60_000);
     return () => window.clearInterval(interval);
-  }, []);
-
-  const showBirthday = birthdayPreview || (isBirthdayToday && !birthdayDismissed);
-
-  const handleToggleBirthdayPreview = useCallback(() => {
-    setBirthdayPreview((prev) => {
-      const next = !prev;
-      if (next) setBirthdayDismissed(false);
-      return next;
-    });
   }, []);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -454,9 +532,12 @@ export default function App() {
             settings: {
               userName: settingsRef.current.userName,
               customInstructions: settingsRef.current.customInstructions,
+              personalityPreset: settingsRef.current.personalityPreset,
               responseStyle: settingsRef.current.responseStyle,
-              deepThinking: settingsRef.current.deepThinking,
+              deepThinking: false,
               imageStyle: settingsRef.current.imageStyle,
+              geminiAccent: settingsRef.current.geminiAccent,
+              geminiStyle: settingsRef.current.geminiStyle,
             },
           }),
         });
@@ -499,6 +580,8 @@ export default function App() {
             slides?: SlideItem[];
             pdf?: PdfDocument;
             video?: VideoProject;
+            title?: string;
+            introMessage?: string;
             id?: string;
             language?: string;
             code?: string;
@@ -610,15 +693,10 @@ export default function App() {
                 )
               );
             }
-               } else if (
-         (event.type === "delta" && event.text) ||
-         (!event.type && (event.text || event.reply || event.content || event.message))
-       ) {
-         const replyText = event.text || event.reply || event.content || event.message;
-         receivedAnyOutput = true;
-         setStatusMessage(null);
-         enqueueChunk(replyText);
-
+          } else if (event.type === "delta" && event.text) {
+            receivedAnyOutput = true;
+            setStatusMessage(null);
+            enqueueChunk(event.text);
           } else if (
             event.type === "slides" &&
             Array.isArray(event.slides) &&
@@ -691,6 +769,27 @@ export default function App() {
                   : c
               )
             );
+          } else if (event.type === "artifact" && event.code) {
+            receivedAnyOutput = true;
+            setStatusMessage(null);
+            const artifact = {
+              title: event.title || "Interactive Artifact",
+              code: event.code,
+              introMessage: event.introMessage,
+            };
+            setConversations((prev) =>
+              prev.map((c) =>
+                c.id === convId
+                  ? {
+                      ...c,
+                      messages: c.messages.map((m) =>
+                        m.id === assistantMsgId ? { ...m, artifact } : m
+                      ),
+                      updatedAt: Date.now(),
+                    }
+                  : c
+              )
+            );
           } else if (event.type === "error") {
             throw new Error(
               event.message || "Something went wrong while generating a reply."
@@ -716,7 +815,7 @@ export default function App() {
         }
 
         if (!receivedAnyOutput && !stoppedByUser) {
-          throw new Error("No response was received from Gemini. Please try again.");
+          throw new Error("No response was received from Najma. Please try again.");
         }
 
         networkDone = true;
@@ -935,38 +1034,33 @@ export default function App() {
         }
       };
 
-      const shouldUseClone =
-        settingsRef.current.voiceMode === "cloned" && Boolean(voiceClone);
-
-      if (!shouldUseClone || !voiceClone) {
-        startBrowserVoice();
-        return;
-      }
-
       setSpeechLoadingMsgId(msg.id);
       const controller = new AbortController();
       speechAbortRef.current = controller;
 
-      const result = await synthesizeSpeechWithClone(
-        spokenSource,
-        voiceClone,
-        controller.signal
-      );
+      const result = await synthesizeGeminiSpeech(spokenSource, {
+        voice: settingsRef.current.geminiVoice,
+        accent: settingsRef.current.geminiAccent,
+        style: settingsRef.current.geminiStyle,
+        lang: settingsRef.current.speechLang,
+        personality: settingsRef.current.personalityPreset,
+        signal: controller.signal,
+      });
 
       if (controller.signal.aborted) return;
 
       if (!result.ok || !result.audioDataUrl) {
         startBrowserVoice(
-          result.fallback
-            ? "Voice clone space is busy — playing with browser voice."
-            : undefined
+          result.error
+            ? `${result.error} — playing browser fallback.`
+            : "Najma voice unavailable — playing browser fallback."
         );
         return;
       }
 
       setSpeechLoadingMsgId(null);
       const audio = new Audio(result.audioDataUrl);
-      audio.playbackRate = settingsRef.current.speechRate;
+      audio.playbackRate = Math.min(1.5, Math.max(0.7, settingsRef.current.speechRate));
       audioRef.current = audio;
       setSpeakingMsgId(msg.id);
       audio.onended = () => {
@@ -975,15 +1069,15 @@ export default function App() {
       };
       audio.onerror = () => {
         if (audioRef.current === audio) audioRef.current = null;
-        startBrowserVoice("Could not play cloned audio — using browser voice.");
+        startBrowserVoice("Could not play Najma audio — using browser voice.");
       };
       try {
         await audio.play();
       } catch {
-        startBrowserVoice("Browser blocked autoplay — using built-in voice.");
+        startBrowserVoice("Browser blocked audio playback — tap Speak again.");
       }
     },
-    [handleStopSpeech, speakingMsgId, speechLoadingMsgId, voiceClone]
+    [handleStopSpeech, speakingMsgId, speechLoadingMsgId]
   );
 
   speakMessageRef.current = handleSpeakMessage;
@@ -1011,27 +1105,42 @@ export default function App() {
     .reverse()
     .find((m) => m.role === "assistant")?.id;
 
+  const activeSeason = settings.seasonalAnimations
+    ? resolveSeason(settings.seasonMode)
+    : null;
+
   return (
     <div
       data-theme={settings.theme}
+      data-season={activeSeason ?? "none"}
+      data-event={activeEvent?.id ?? "none"}
       className="relative isolate h-dvh w-full overflow-hidden flex items-center justify-center p-0 sm:p-4 md:p-6 lg:p-8"
     >
       <ZelligeBackground theme={settings.theme} opacity={settings.zelligeOpacity} />
-      {settings.seasonalAnimations && <SeasonalIdleOverlay />}
-      <BirthdayConfetti active={showBirthday} />
+      {(activeSeason || activeEvent) && (
+        <SeasonalIdleOverlay
+          season={activeSeason ?? resolveSeason(settings.seasonMode)}
+          event={activeEvent?.id ?? null}
+        />
+      )}
+      <BirthdayConfetti active={isBirthdayToday && showEventBanner} />
 
       {/* Centered frosted-glass chat shell framed in antique gold */}
       <main
         className="najma-glass-shell backdrop-blur-md relative z-10 w-full max-w-[980px] h-full sm:h-[calc(100dvh-2rem)] md:h-[calc(100dvh-3rem)] lg:h-[calc(100dvh-4rem)] sm:rounded-[28px] flex flex-col overflow-hidden"
         style={{ color: "var(--najma-body-text)" }}
       >
-        {/* Festive Moroccan gold-and-emerald birthday banner (Dec 18 or preview) */}
+        {/* Festive banner for Birthdays, Morocco Match Day, Islamic Holidays & National Days */}
         <BirthdayBanner
-          visible={showBirthday}
+          event={activeEvent}
+          visible={showEventBanner}
           onDismiss={() => {
-            setBirthdayPreview(false);
-            setBirthdayDismissed(true);
+            if (activeEvent) {
+              setEventDismissedKey(`${activeEvent.id}-${todayTick}`);
+            }
           }}
+          birthdayMusicPlaying={birthdayMusicPlaying}
+          onToggleBirthdayMusic={handleToggleBirthdayMusic}
         />
 
         {/* Delicate Moroccan jewel hairline accent bar inside top frame */}
@@ -1088,20 +1197,28 @@ export default function App() {
               type="button"
               onClick={handleToggleMusic}
               title={
-                musicPlaying
-                  ? "Mute Moroccan ambient music"
-                  : bgMusicTrack
-                    ? `Play ${bgMusicTrack.name}`
-                    : "Play Moroccan Hijaz Oud ambient music"
+                isBirthdayToday
+                  ? birthdayMusicPlaying
+                    ? "Pause Happy Birthday music"
+                    : "Play Happy Birthday music"
+                  : musicPlaying
+                    ? "Mute Moroccan ambient music"
+                    : bgMusicTrack
+                      ? `Play ${bgMusicTrack.name}`
+                      : "Play Moroccan Hijaz Oud ambient music"
               }
-              aria-label={musicPlaying ? "Pause background music" : "Play background music"}
+              aria-label={
+                isBirthdayToday
+                  ? birthdayMusicPlaying ? "Pause Happy Birthday music" : "Play Happy Birthday music"
+                  : musicPlaying ? "Pause background music" : "Play background music"
+              }
               className={`najma-btn-glow-soft w-9 h-9 inline-flex items-center justify-center rounded-xl cursor-pointer shrink-0 border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF37] ${
-                musicPlaying
+                (isBirthdayToday ? birthdayMusicPlaying : musicPlaying)
                   ? "bg-[#FAF4E0]/90 border-[#D4AF37]/75 text-[#A6831E] shadow-[0_0_12px_-2px_rgba(212,175,55,0.45)]"
                   : "border-transparent text-[#A6831E] hover:bg-[#FAF4E0]/70"
               }`}
             >
-              {musicPlaying ? (
+              {(isBirthdayToday ? birthdayMusicPlaying : musicPlaying) ? (
                 <span className="inline-flex items-end gap-[2.5px] h-3.5" aria-hidden="true">
                   <span className="najma-wave-bar w-[2.5px] h-2.5 rounded-full bg-[#D4AF37]" style={{ animationDelay: "0ms" }} />
                   <span className="najma-wave-bar w-[2.5px] h-3.5 rounded-full bg-[#0B6E4F]" style={{ animationDelay: "220ms" }} />
@@ -1165,8 +1282,11 @@ export default function App() {
                 className="font-display text-[clamp(2rem,4.5vw,2.85rem)] font-normal tracking-[-0.025em] text-center leading-[1.15]"
                 style={{ textWrap: "balance", color: "var(--najma-header-text)" }}
               >
-                {getGreeting()}
-                {settings.userName.trim() ? `, ${settings.userName.trim()}` : ""}
+                {activeEvent?.id === "birthday" && activeEvent.isCreatorBirthday
+                  ? "Happy Birthday to my creator Yahya the G.O.A.T!"
+                  : isBirthdayToday
+                    ? `Happy Birthday${settings.userName.trim() ? `, ${settings.userName.trim()}` : ""}!`
+                    : `${getGreeting()}${settings.userName.trim() ? `, ${settings.userName.trim()}` : ""}`}
               </h1>
 
               <div className="mt-2.5 inline-flex items-center gap-2 text-xs font-medium tracking-[0.08em] text-[#A6831E]">
@@ -1206,6 +1326,8 @@ export default function App() {
                   }
                   centered
                   autoFocus
+                  season={activeSeason}
+                  event={activeEvent?.id ?? null}
                 />
               </div>
 
@@ -1289,13 +1411,16 @@ export default function App() {
                             <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
                             <span>{msg.text}</span>
                           </div>
-                        ) : msg.text || msg.slideDeck || msg.pdfDoc || msg.videoProject ? (
+                        ) : msg.text || msg.slideDeck || msg.pdfDoc || msg.videoProject || msg.artifact ? (
                           <div className="space-y-4">
                             {msg.text && (
                               <MarkdownContent
                                 content={msg.text}
                                 isStreaming={isThisStreaming}
                               />
+                            )}
+                            {msg.artifact && (
+                              <ArtifactCard artifact={msg.artifact} />
                             )}
                             {msg.slideDeck && (
                               <SlideDeckPreview
@@ -1311,6 +1436,7 @@ export default function App() {
                                 project={msg.videoProject}
                                 voiceClone={voiceClone}
                                 videoMusicTrack={videoMusicTrack}
+                                settings={settings}
                               />
                             )}
                             {msg.sources && msg.sources.length > 0 && (
@@ -1346,10 +1472,7 @@ export default function App() {
                         ) : (
                           <div className="py-1.5 flex items-center gap-2 text-sm text-[#4B617A]">
                             <span>
-                              {(isThisStreaming && statusMessage) ||
-                                (settings.deepThinking
-                                  ? "Thinking deeply…"
-                                  : "Replying…")}
+                              {(isThisStreaming && statusMessage) || "Replying…"}
                             </span>
                           </div>
                         )}
@@ -1366,11 +1489,7 @@ export default function App() {
                                       ? "Stop speaking"
                                       : "Speak response"
                                   }
-                                  title={
-                                    voiceClone
-                                      ? "Speak with cloned voice"
-                                      : "Speak response"
-                                  }
+                                  title="Speak response"
                                   className={`najma-btn-glow-soft inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6050DC] ${
                                     speakingMsgId === msg.id || speechLoadingMsgId === msg.id
                                       ? "bg-[#FAF4E0] text-[#0F3D68] border border-[#D4AF37]/45"
@@ -1458,7 +1577,7 @@ export default function App() {
               </div>
             )}
 
-            <div className="px-4 sm:px-8 pt-2 pb-4 sm:pb-5 shrink-0">
+            <div className="px-4 sm:px-8 pt-2 pb-3 sm:pb-3.5 shrink-0">
               <div className="max-w-[720px] mx-auto">
                 <Composer
                   value={draft}
@@ -1474,26 +1593,22 @@ export default function App() {
                   onToggleAutoSpeak={() =>
                     handleUpdateSettings({ autoSpeak: !settings.autoSpeak })
                   }
+                  season={activeSeason}
+                  event={activeEvent?.id ?? null}
                 />
               </div>
             </div>
           </>
         )}
-      </main>
 
-      {/* Tiny Test Birthday preview button in the corner */}
-      <button
-        type="button"
-        onClick={handleToggleBirthdayPreview}
-        title="Preview December 18th birthday celebration"
-        className={`najma-btn-glow-soft hidden sm:inline-flex items-center gap-1.5 fixed bottom-3 right-3 z-30 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border backdrop-blur-md cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF37] ${
-          showBirthday
-            ? "bg-[#0B6E4F]/92 text-[#FDFBF7] border-[#D4AF37]/80"
-            : "bg-[#FDFBF7]/82 hover:bg-[#FAF4E0] text-[#0F3D68] border-[#D4AF37]/55"
-        }`}
-      >
-        <span>{showBirthday ? "Hide Birthday" : "Test Birthday"}</span>
-      </button>
+        <footer className="px-4 pb-2.5 pt-2 text-center shrink-0">
+          <p className="inline-flex items-center gap-1.5 text-[11px] font-medium tracking-[0.06em] text-[#8E6F1A]/85">
+            <span className="w-4 h-px bg-[#D4AF37]/45" aria-hidden="true" />
+            <span>Made by Yahya the G.O.A.T</span>
+            <span className="w-4 h-px bg-[#D4AF37]/45" aria-hidden="true" />
+          </p>
+        </footer>
+      </main>
 
       <ConversationDrawer
         open={drawerOpen}
@@ -1504,8 +1619,6 @@ export default function App() {
         onNewChat={handleNewChat}
         onDelete={handleDeleteConversation}
         onExport={exportConversationMarkdown}
-        birthdayPreviewActive={showBirthday}
-        onToggleBirthdayPreview={handleToggleBirthdayPreview}
       />
 
       <SettingsModal

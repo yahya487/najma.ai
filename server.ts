@@ -144,18 +144,23 @@ const CREATE_VIDEO_TOOL = {
   type: "function" as const,
   name: "create_video",
   description:
-    "Create a multi-scene narrated slideshow video (.mp4) on a topic with a crisp narration script and real topic-matching photos per scene. Use when the user asks to create, make, generate, or produce a video.",
+    "Create an engaging, viral-style animated YouTube Short (9:16 vertical) or YouTube video (16:9 widescreen) with punchy hook-first voiceover narration, dynamic scenes, and real topic-matching visuals. Use when the user asks to create, make, generate, or produce a video, YouTube video, YouTube Short, Short, Reel, or TikTok.",
   parameters: {
     type: "object",
     properties: {
       title: {
         type: "string",
-        description: "Engaging video title.",
+        description: "Punchy, clickable video or YouTube Short title.",
+      },
+      format: {
+        type: "string",
+        enum: ["short", "youtube"],
+        description: "Use 'short' for YouTube Shorts / vertical 9:16 / Reels / TikTok, or 'youtube' for widescreen 16:9 videos.",
       },
       introMessage: {
         type: "string",
         description:
-          "A brief, warm 1-sentence message introducing the video script in the same language the user wrote in.",
+          "A brief, warm 1-sentence message introducing the video in the same language the user wrote in.",
       },
       scenes: {
         type: "array",
@@ -200,7 +205,7 @@ const PDF_REQUEST_REGEX =
   /\b(make|create|build|generate|write|design|prepare|draft|export|give|do)\b.{0,45}\b(pdf|report|guide|ebook|e-book|whitepaper|booklet|manual|document|dossier|rapport)\b|\b\.pdf\b|(\bملف pdf\b|\bتقرير\b|\bدليل\b)/i;
 
 const VIDEO_REQUEST_REGEX =
-  /\b(make|create|build|generate|produce|design|prepare|draft|give|do)\b.{0,45}\b(video|slideshow\s*video|movie|film|clip|vid[eé]o)\b|\b\.mp4\b|(\bفيديو\b|\bمقطع فيديو\b)/i;
+  /\b(make|create|build|generate|produce|design|prepare|draft|give|do)\b.{0,50}\b(video|youtube\s*short|shorts?|reel|reels|tiktok|slideshow\s*video|movie|film|clip|vid[eé]o)\b|\b(youtube\s*short|shorts?|\.mp4)\b|(\bفيديو\b|\bمقطع فيديو\b|\bشورت\b|\bرييل\b)/i;
 
 function isPresentationRequest(text: string): boolean {
   return PRESENTATION_REQUEST_REGEX.test(text);
@@ -696,6 +701,50 @@ const ai = new GoogleGenAI({
   },
 });
 
+// Dedicated v1beta client for Gemini TTS (gemini-3.8-flash-lite-tts / gemini-3.8-flash-tts).
+const audioAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  apiVersion: "v1beta",
+  httpOptions: {
+    headers: { "User-Agent": "aistudio-build" },
+  },
+});
+
+const GEMINI_VOICE_SET = new Set(["Kore", "Zephyr", "Puck", "Charon", "Fenrir"]);
+
+const STYLE_PROMPTS: Record<string, string> = {
+  natural: "Natural, warm, fluid conversational voice with realistic pacing",
+  warm: "Warm, kind, gentle, and reassuring conversational tone",
+  energetic: "Energetic, upbeat, lively, and smiling conversational delivery",
+  calm: "Calm, soothing, relaxed, and softly paced voice",
+  teacher: "Clear, articulate, encouraging, and patient teacher tone",
+  storyteller: "Expressive, vivid, emotionally rich storyteller with natural pauses",
+};
+
+const ACCENT_STYLE_HINTS: Record<string, string> = {
+  "en-US": "natural American English accent",
+  "en-GB": "natural refined British English accent",
+  "fr-FR": "natural Parisian French accent and cadence",
+  "ar-MA": "natural Moroccan Arabic (Darija / Moroccan cadence) accent, warm and authentic",
+  "ar-EG": "natural Egyptian Arabic accent, warm and expressive",
+};
+
+function resolveSpeechLanguageCode(text: string, accent: string, fallbackLang: string): string {
+  if (accent && accent !== "auto") return accent;
+  if (/[\u0600-\u06FF]/.test(text)) return "ar-MA";
+  if (
+    /[éàèêçâîôùûëï]|\b(le|la|les|un|une|et|est|sont|dans|pour|avec|que|qui|pas|bonjour|salut|merci|je|tu|nous|vous)\b/i.test(
+      text
+    )
+  ) {
+    return "fr-FR";
+  }
+  if (fallbackLang === "ar-MA" || fallbackLang === "fr-FR" || fallbackLang === "en-US") {
+    return fallbackLang;
+  }
+  return "en-US";
+}
+
 function formatGeminiError(err: unknown): { status: number; message: string } {
   const rawMessage =
     err instanceof Error ? err.message : "An unexpected error occurred.";
@@ -719,7 +768,7 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
     return {
       status: statusMatch === 403 ? 403 : 400,
       message:
-        "Unable to authenticate with Gemini. Please verify your API key in Settings > Secrets.",
+        "Unable to connect to Najma's service right now. Please verify your configuration in Settings > Secrets.",
     };
   }
 
@@ -727,14 +776,14 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
     return {
       status: 429,
       message:
-        "Rate limit or quota reached. Wait a moment and try again, or select a billing-enabled key in Settings > Secrets.",
+        "Najma is handling many requests right now. Please wait a moment and try again.",
     };
   }
 
   if (statusMatch === 404 || upper.includes("NOT_FOUND")) {
     return {
       status: 404,
-      message: "The requested Gemini model is currently unavailable.",
+      message: "This Najma feature is temporarily unavailable.",
     };
   }
 
@@ -832,34 +881,99 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  function pcmToWavBuffer(pcmBuffer: Buffer, sampleRate = 24000, channels = 1, bitsPerSample = 16): Buffer {
-    const byteRate = (sampleRate * channels * bitsPerSample) / 8;
-    const blockAlign = (channels * bitsPerSample) / 8;
-    const dataSize = pcmBuffer.length;
-    const chunkSize = 36 + dataSize;
+  // Cached real-time check for Morocco National Football Team (Atlas Lions) match days
+  let liveEventCache: {
+    dateKey: string;
+    expiresAt: number;
+    data: { matchDay: boolean; title?: string; detail?: string };
+  } | null = null;
 
-    const header = Buffer.alloc(44);
-    header.write("RIFF", 0);
-    header.writeUInt32LE(chunkSize, 4);
-    header.write("WAVE", 8);
-    header.write("fmt ", 12);
-    header.writeUInt32LE(16, 16);
-    header.writeUInt16LE(1, 20);
-    header.writeUInt16LE(channels, 22);
-    header.writeUInt32LE(sampleRate, 24);
-    header.writeUInt32LE(byteRate, 28);
-    header.writeUInt16LE(blockAlign, 32);
-    header.writeUInt16LE(bitsPerSample, 34);
-    header.write("data", 36);
-    header.writeUInt32LE(dataSize, 40);
+  app.get("/api/live-event", async (_req, res) => {
+    const today = new Date();
+    const dateKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
 
-    return Buffer.concat([header, pcmBuffer] as Uint8Array[]) as Buffer;
-  }
+    if (
+      liveEventCache &&
+      liveEventCache.dateKey === dateKey &&
+      Date.now() < liveEventCache.expiresAt
+    ) {
+      res.json(liveEventCache.data);
+      return;
+    }
+
+    if (!process.env.GEMINI_API_KEY || Date.now() < googleSearchCooldownUntil) {
+      res.json({ matchDay: false });
+      return;
+    }
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: MODEL_NAME,
+        input: `Does the Morocco national football team (Atlas Lions, men's or women's senior team, or U23/AFCON/World Cup/friendly) have an official match scheduled on ${dateKey}? Use web search to verify carefully. Only return matchDay: true if Morocco actually plays on ${dateKey}. Keep title concise like "Morocco vs Senegal" and detail like "AFCON · Kickoff 20:00 GMT" if known.`,
+        tools: [{ type: "google_search" }],
+        generation_config: {
+          thinking_level: "minimal",
+        },
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
+            properties: {
+              matchDay: { type: "boolean" },
+              title: { type: "string" },
+              detail: { type: "string" },
+            },
+            required: ["matchDay"],
+          },
+        },
+        store: false,
+      });
+
+      const raw = (interaction.output_text || "").trim();
+      const cleaned = raw.replace(/^```json\s*/i, "").replace(/^```\s*/i, "").replace(/\s*```$/, "");
+      const parsed = JSON.parse(cleaned) as {
+        matchDay?: boolean;
+        title?: string;
+        detail?: string;
+      };
+      const data = {
+        matchDay: Boolean(parsed?.matchDay),
+        title: typeof parsed?.title === "string" ? parsed.title.trim().slice(0, 80) : undefined,
+        detail: typeof parsed?.detail === "string" ? parsed.detail.trim().slice(0, 120) : undefined,
+      };
+      liveEventCache = {
+        dateKey,
+        expiresAt: Date.now() + 3 * 60 * 60 * 1000, // 3 hours
+        data,
+      };
+      res.json(data);
+    } catch {
+      liveEventCache = {
+        dateKey,
+        expiresAt: Date.now() + 20 * 60 * 1000, // 20 min backoff
+        data: { matchDay: false },
+      };
+      res.json({ matchDay: false });
+    }
+  });
 
   app.post("/api/tts", async (req, res) => {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({
+        ok: false,
+        error: "Najma Voice is not configured. Please check Settings > Secrets.",
+      });
+      return;
+    }
+
     const body = (req.body ?? {}) as {
       text?: unknown;
+      voice?: unknown;
+      accent?: unknown;
+      style?: unknown;
       lang?: unknown;
+      personality?: unknown;
     };
 
     const rawText = typeof body.text === "string" ? body.text : "";
@@ -869,88 +983,116 @@ async function startServer() {
       return;
     }
 
-    const lang = typeof body.lang === "string" ? body.lang : "en-US";
-    const langCode = lang.startsWith("ar") ? "ar" : lang.startsWith("fr") ? "fr" : "en";
+    const requestedVoice = typeof body.voice === "string" ? body.voice : "Kore";
+    const selectedVoice = GEMINI_VOICE_SET.has(requestedVoice) ? requestedVoice : "Kore";
+    const accent = typeof body.accent === "string" ? body.accent : "auto";
+    const styleKey = typeof body.style === "string" ? body.style : "natural";
+    const fallbackLang = typeof body.lang === "string" ? body.lang : "en-US";
+    const personality = typeof body.personality === "string" ? body.personality : "default";
 
-    const modelsToTry = ["gemini-3.5-flash-lite", "gemini-2.5-flash-preview-tts", "gemini-2.5-flash"];
-    let audioBase64 = "";
-    let mimeType = "audio/wav";
+    const targetLang = resolveSpeechLanguageCode(genText, accent, fallbackLang);
+    const baseStyle = STYLE_PROMPTS[styleKey] || STYLE_PROMPTS.natural;
+    const accentHint = ACCENT_STYLE_HINTS[targetLang] || "";
+    const personalityHint =
+      personality === "creative"
+        ? "slightly poetic and imaginative"
+        : personality === "concise"
+          ? "crisp and direct"
+          : personality === "teacher"
+            ? "patient and clear"
+            : personality === "genius"
+              ? "confident and articulate"
+              : "";
 
-    for (const model of modelsToTry) {
+    const stylePrompt = [baseStyle, accentHint, personalityHint]
+      .filter(Boolean)
+      .join(", ");
+
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const response = await ai.models.generateContent({
-          model,
-          contents: `Please read the following text aloud naturally: ${genText}`,
-          config: {
-            responseModalities: ["AUDIO"],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: {
-                  voiceName: "Aoede",
+        const interaction = await audioAi.interactions.create({
+          model: "gemini-3.8-flash-lite-tts",
+          input: [
+            {
+              type: "text",
+              text: genText,
+              annotations: [
+                {
+                  type: "speech_metadata",
+                  style: stylePrompt,
                 },
-              },
+              ],
             },
-          },
+          ] as never,
+          response_format: { type: "audio" } as never,
+          generation_config: {
+            speech_config: [
+              {
+                language: targetLang,
+                voice: selectedVoice,
+              },
+            ],
+          } as never,
+          store: false,
         });
 
-        const candidate = response.candidates?.[0];
-        const parts = candidate?.content?.parts;
-        if (Array.isArray(parts)) {
-          for (const part of parts) {
-            const inlineData = (part as { inlineData?: { mimeType?: string; data?: string } }).inlineData;
-            if (inlineData?.data) {
-              audioBase64 = inlineData.data;
-              if (inlineData.mimeType) {
-                mimeType = inlineData.mimeType;
-              }
-              break;
-            }
+        const audio = interaction.output_audio;
+        if (!audio?.data) {
+          lastErr = new Error("Empty voice audio returned");
+          if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, 900 * (attempt + 1)));
+            continue;
           }
-        }
-        if (audioBase64) break;
-      } catch (err) {
-        console.warn(`[/api/tts] Model ${model} failed, trying next:`, err instanceof Error ? err.message : err);
-      }
-    }
-
-    if (audioBase64) {
-      let finalBuffer = Buffer.from(audioBase64, "base64") as any;
-      let finalMime = mimeType;
-      if (!mimeType.includes("wav") && !mimeType.includes("mp3")) {
-        finalBuffer = pcmToWavBuffer(finalBuffer, 24000, 1, 16);
-        finalMime = "audio/wav";
-      }
-      res.json({
-        ok: true,
-        audioDataUrl: `data:${finalMime};base64,${finalBuffer.toString("base64")}`,
-        mimeType: finalMime,
-      });
-      return;
-    }
-
-    // Fallback to Google Translate TTS audio stream
-    try {
-      const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(genText)}&tl=${langCode}&client=tw-ob`;
-      const ttsRes = await fetch(ttsUrl, {
-        headers: { "User-Agent": "Mozilla/5.0" },
-        signal: AbortSignal.timeout(10000),
-      });
-      if (ttsRes.ok) {
-        const buf = Buffer.from(await ttsRes.arrayBuffer());
-        if (buf.length > 500) {
-          res.json({
-            ok: true,
-            audioDataUrl: `data:audio/mp3;base64,${buf.toString("base64")}`,
-            mimeType: "audio/mp3",
+          res.status(502).json({
+            ok: false,
+            error: "Najma Voice returned no audio. Please try again.",
           });
           return;
         }
+
+        const mimeType = audio.mime_type || "audio/wav";
+        res.json({
+          ok: true,
+          audioDataUrl: `data:${mimeType};base64,${audio.data}`,
+          mimeType,
+          voice: selectedVoice,
+          language: targetLang,
+        });
+        return;
+      } catch (err) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message.toUpperCase() : "";
+        const status =
+          typeof err === "object" &&
+          err !== null &&
+          "status" in err &&
+          typeof (err as { status?: unknown }).status === "number"
+            ? (err as { status: number }).status
+            : 0;
+        const isTransient =
+          status === 429 ||
+          status === 500 ||
+          status === 502 ||
+          status === 503 ||
+          status === 504 ||
+          msg.includes("RESOURCE_EXHAUSTED") ||
+          msg.includes("UNAVAILABLE") ||
+          msg.includes("DEADLINE");
+        if (isTransient && attempt < 2) {
+          await new Promise((r) => setTimeout(r, 1100 * (attempt + 1)));
+          continue;
+        }
+        break;
       }
-    } catch (fallbackErr) {
-      console.warn("[/api/tts] Translate TTS fallback error:", fallbackErr);
     }
 
-    res.status(500).json({ ok: false, error: "Could not generate speech audio." });
+    console.error("[/api/tts] Voice error:", lastErr);
+    const formatted = formatGeminiError(lastErr);
+    res.status(formatted.status).json({
+      ok: false,
+      error: formatted.message,
+    });
   });
 
   app.get("/api/slide-image", async (req, res) => {
@@ -1045,7 +1187,7 @@ async function startServer() {
       const rawText = interaction.output_text?.trim() ?? "";
       if (!rawText) {
         res.status(502).json({
-          error: "Gemini returned an empty presentation. Please try again.",
+          error: "Najma returned an empty presentation. Please try again.",
         });
         return;
       }
@@ -1061,14 +1203,14 @@ async function startServer() {
       } catch {
         console.error("[/api/slides] Invalid JSON:", rawText.slice(0, 400));
         res.status(502).json({
-          error: "Could not parse slide JSON from Gemini. Please try again.",
+          error: "Could not organize the presentation slides. Please try again.",
         });
         return;
       }
 
       if (!Array.isArray(parsed) || parsed.length === 0) {
         res.status(502).json({
-          error: "Gemini did not return a valid slide array. Please try again.",
+          error: "Could not build valid presentation slides. Please try again.",
         });
         return;
       }
@@ -1078,7 +1220,7 @@ async function startServer() {
 
       res.json({ slides });
     } catch (err) {
-      console.error("[/api/slides] Gemini error:", err);
+      console.error("[/api/slides] Slide error:", err);
       const formatted = formatGeminiError(err);
       res.status(formatted.status).json({ error: formatted.message });
     }
@@ -1144,6 +1286,8 @@ async function startServer() {
           responseStyle?: unknown;
           deepThinking?: unknown;
           imageStyle?: unknown;
+          geminiAccent?: unknown;
+          geminiStyle?: unknown;
         };
       })?.settings;
 
@@ -1164,7 +1308,14 @@ async function startServer() {
         clientSettings?.responseStyle === "teacher"
           ? clientSettings.responseStyle
           : "balanced";
-      const forceDeepThinking = clientSettings?.deepThinking === true;
+      const geminiAccent =
+        typeof clientSettings?.geminiAccent === "string"
+          ? clientSettings.geminiAccent
+          : "auto";
+      const geminiStyle =
+        typeof clientSettings?.geminiStyle === "string"
+          ? clientSettings.geminiStyle
+          : "natural";
       const imageStyle =
         clientSettings?.imageStyle === "3d" || clientSettings?.imageStyle === "illustration"
           ? clientSettings.imageStyle
@@ -1178,16 +1329,11 @@ async function startServer() {
         !explicitArtifactRequest && !explicitVideoRequest && !explicitPdfRequest && isPresentationRequest(latestUserText);
       const isSpecialCreation = explicitArtifactRequest || explicitVideoRequest || explicitPdfRequest || explicitDeckRequest;
 
-      // Adaptive thinking: instant minimal thinking for simple chats;
-      // deep thinking only for hard tasks or when manually forced ON in Settings.
-      const adaptiveComplex =
-        !isSpecialCreation &&
-        (isComplexReasoningPrompt(latestUserText) || Boolean(lastMessage.image));
-      const useDeepThinking = forceDeepThinking || adaptiveComplex;
-      const shouldOfferCodeExec = !isSpecialCreation && useDeepThinking;
+      // Always use fast minimal thinking for lag-free chatting;
+      // only run Google Search when the prompt actually asks for live/current info.
       const canTryGoogleSearch =
         !isSpecialCreation &&
-        (needsWebSearch(latestUserText) || forceDeepThinking) &&
+        needsWebSearch(latestUserText) &&
         Date.now() >= googleSearchCooldownUntil;
 
       const buildToolsList = (includeSearch: boolean) => {
@@ -1207,9 +1353,6 @@ async function startServer() {
         if (includeSearch) {
           tools.push({ type: "google_search" });
         }
-        if (shouldOfferCodeExec) {
-          tools.push({ type: "code_execution" });
-        }
         return tools;
       };
 
@@ -1226,6 +1369,27 @@ async function startServer() {
       };
       if (personalityInstructions[personalityPreset]) {
         extraRules.push(personalityInstructions[personalityPreset]);
+      }
+      const chatStyleInstructions: Record<string, string> = {
+        natural: "Voice & cadence: Speak naturally like a warm, sharp, conversational partner — fluid rhythm, zero robotic stiffness.",
+        warm: "Voice & cadence: Speak with genuine warmth, empathy, kindness, and an inviting tone.",
+        energetic: "Voice & cadence: Speak with upbeat energy, enthusiasm, and playful spark.",
+        calm: "Voice & cadence: Speak calmly, softly, and reassuringly with unhurried phrasing.",
+        teacher: "Voice & cadence: Speak like a clear, encouraging, articulate mentor using approachable examples.",
+        storyteller: "Voice & cadence: Speak expressively with vivid imagery and natural storytelling rhythm.",
+      };
+      if (chatStyleInstructions[geminiStyle]) {
+        extraRules.push(chatStyleInstructions[geminiStyle]);
+      }
+      const accentToneInstructions: Record<string, string> = {
+        "en-GB": "Dialect & phrasing: When writing in English, use natural British spelling and tasteful, warm British phrasing.",
+        "en-US": "Dialect & phrasing: When writing in English, use natural, conversational American English.",
+        "fr-FR": "Dialect & phrasing: When writing in French, use natural, fluid contemporary French.",
+        "ar-MA": "Dialect & phrasing: When the user writes in Arabic or Darija (or asks for Moroccan style), weave in warm, authentic Moroccan Arabic (Darija) naturally.",
+        "ar-EG": "Dialect & phrasing: When the user writes in Arabic, respond in warm, natural Egyptian Arabic style.",
+      };
+      if (accentToneInstructions[geminiAccent]) {
+        extraRules.push(accentToneInstructions[geminiAccent]);
       }
       if (responseStyle === "concise") {
         extraRules.push("Response style: Be crisp, direct, and concise while staying accurate.");
@@ -1246,9 +1410,9 @@ async function startServer() {
 
       const startStream = (includeSearch: boolean) => {
         const tools = buildToolsList(includeSearch);
-        const generationConfig: Record<string, unknown> = useDeepThinking
-          ? { thinking_level: "high", thinking_summaries: "auto" }
-          : { thinking_level: "minimal" };
+        const generationConfig: Record<string, unknown> = {
+          thinking_level: "minimal",
+        };
 
         return ai.interactions.create({
           model: MODEL_NAME,
@@ -1310,6 +1474,11 @@ async function startServer() {
                 writeSseEvent(res, {
                   type: "status",
                   message: "Scripting your slideshow video…",
+                });
+              } else if (event.step.name === "create_artifact") {
+                writeSseEvent(res, {
+                  type: "status",
+                  message: "Building your interactive app…",
                 });
               }
             } else if (stepType === "google_search_call") {
@@ -1717,11 +1886,15 @@ async function startServer() {
         const title =
           typeof args.title === "string" && args.title.trim()
             ? args.title.trim()
-            : lastMessage.text || "Slideshow Video";
+            : lastMessage.text || "Animated Video";
+        const requestedShort =
+          args.format === "short" ||
+          /\b(short|shorts|reel|reels|tiktok|vertical|9:16)\b/i.test(lastMessage.text || "");
+        const format: "short" | "youtube" = requestedShort ? "short" : "youtube";
         const introMessage =
           typeof args.introMessage === "string" && args.introMessage.trim()
             ? args.introMessage.trim()
-            : `Here is your narrated video storyboard for **${title}**. Click **Build .mp4 Video** below to stitch the scenes and voiceover right in your browser.`;
+            : `Here is your **${format === "short" ? "YouTube Short (9:16)" : "YouTube Video (16:9)"}** studio project for **${title}**. Pick your style, voice effect, and captions below, then click **Generate Video**!`;
 
         const rawScenes = Array.isArray(args.scenes) ? args.scenes.slice(0, 6) : [];
         const normalizedScenes = rawScenes.map((item, idx) => {
@@ -1792,7 +1965,7 @@ async function startServer() {
           }
           writeSseEvent(res, {
             type: "video",
-            video: { title, scenes },
+            video: { title, format, scenes },
           });
           writeSseEvent(res, { type: "done" });
           res.end();
@@ -1804,7 +1977,7 @@ async function startServer() {
         if (!emittedText) {
           writeSseEvent(res, {
             type: "error",
-            message: "No response text was returned by Gemini. Please try again.",
+            message: "No response text was returned by Najma. Please try again.",
           });
         } else {
           writeSseEvent(res, { type: "done" });

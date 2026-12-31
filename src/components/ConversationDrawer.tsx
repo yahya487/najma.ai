@@ -12,8 +12,6 @@ interface ConversationDrawerProps {
   onNewChat: () => void;
   onDelete: (id: string) => void;
   onExport: (conversation: Conversation) => void;
-  birthdayPreviewActive?: boolean;
-  onToggleBirthdayPreview?: () => void;
 }
 
 export function ConversationDrawer({
@@ -25,8 +23,6 @@ export function ConversationDrawer({
   onNewChat,
   onDelete,
   onExport,
-  birthdayPreviewActive = false,
-  onToggleBirthdayPreview,
 }: ConversationDrawerProps) {
   const [query, setQuery] = useState("");
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
@@ -190,21 +186,6 @@ export function ConversationDrawer({
             })
           )}
         </div>
-
-        {onToggleBirthdayPreview && (
-          <div className="p-3 border-t border-[#D4AF37]/25 shrink-0 sm:hidden">
-            <button
-              type="button"
-              onClick={() => {
-                onToggleBirthdayPreview();
-                onClose();
-              }}
-              className="najma-btn-glow-soft w-full h-9 inline-flex items-center justify-center rounded-xl border border-[#D4AF37]/50 bg-[#FAF4E0]/80 text-[#0B6E4F] text-xs font-medium cursor-pointer"
-            >
-              {birthdayPreviewActive ? "Hide Birthday" : "Test Birthday"}
-            </button>
-          </div>
-        )}
       </aside>
     </div>
   );

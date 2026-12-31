@@ -6,10 +6,6 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
-      define: {
-      'process.env.GEMINI_API_KEY': JSON.stringify(process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY),
-      'process.env.API_KEY': JSON.stringify(process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY),
-    },
     plugins: [
       react(),
       tailwindcss(),

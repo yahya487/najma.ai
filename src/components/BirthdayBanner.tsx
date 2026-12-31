@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
-import { X } from "lucide-react";
+import { Music, Pause, X } from "lucide-react";
+import type { ActiveEventInfo } from "../lib/events";
 
 const CONFETTI_COLORS = [
   "#D4AF37", // antique gold
@@ -73,7 +74,7 @@ export function BirthdayConfetti({ active }: { active: boolean }) {
       isStar: Math.random() < 0.32,
     });
 
-    const pieces: ConfettiPiece[] = Array.from({ length: 46 }, () => makePiece(true));
+    const pieces: ConfettiPiece[] = Array.from({ length: 48 }, () => makePiece(true));
     let rafId = 0;
 
     const render = () => {
@@ -139,25 +140,93 @@ export function BirthdayConfetti({ active }: { active: boolean }) {
 }
 
 interface BirthdayBannerProps {
+  event: ActiveEventInfo | null;
   visible: boolean;
   onDismiss?: () => void;
+  birthdayMusicPlaying?: boolean;
+  onToggleBirthdayMusic?: () => void;
+}
+
+function getBannerGradient(eventId: ActiveEventInfo["id"]): string {
+  if (eventId === "morocco-match" || eventId === "morocco-national") {
+    return "linear-gradient(100deg, #9C1D24 0%, #C1272D 45%, #006233 100%)";
+  }
+  if (eventId === "ramadan" || eventId === "islamic-new-year" || eventId === "arafah") {
+    return "linear-gradient(100deg, #0B253A 0%, #0A4A3E 52%, #07382B 100%)";
+  }
+  // Birthday, Eid al-Fitr, Eid al-Adha, Mawlid
+  return "linear-gradient(100deg, #074E38 0%, #0B6E4F 48%, #095C42 100%)";
+}
+
+function BannerEmblem({ eventId }: { eventId: ActiveEventInfo["id"] }) {
+  if (eventId === "morocco-match" || eventId === "morocco-national") {
+    return (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path
+          d="M12 2.5L14.9 9.2L22 9.8L16.5 14.4L18.2 21.5L12 17.7L5.8 21.5L7.5 14.4L2 9.8L9.1 9.2L12 2.5Z"
+          stroke="#E8CF72"
+          strokeWidth="1.9"
+          strokeLinejoin="round"
+          fill="#006233"
+          fillOpacity="0.6"
+        />
+      </svg>
+    );
+  }
+  if (
+    eventId === "ramadan" ||
+    eventId === "eid-al-fitr" ||
+    eventId === "eid-al-adha" ||
+    eventId === "arafah" ||
+    eventId === "islamic-new-year" ||
+    eventId === "mawlid"
+  ) {
+    return (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path
+          d="M15.5 3.5a8.5 8.5 0 1 0 5 15.2A7 7 0 0 1 15.5 3.5Z"
+          fill="#E8CF72"
+        />
+      </svg>
+    );
+  }
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect x="6" y="6" width="12" height="12" fill="#D4AF37" fillOpacity="0.92" />
+      <rect
+        x="6"
+        y="6"
+        width="12"
+        height="12"
+        transform="rotate(45 12 12)"
+        fill="#E8CF72"
+        fillOpacity="0.92"
+      />
+      <circle cx="12" cy="12" r="2.5" fill="#0B6E4F" />
+    </svg>
+  );
 }
 
 /**
- * Festive Moroccan gold-and-emerald banner shown on December 18th
- * (or when previewed via the Test Birthday button).
+ * Festive banner for birthdays (any user's saved birthday or Dec 18),
+ * Morocco National Team match days, Moroccan national holidays, and Islamic occasions only.
  */
-export function BirthdayBanner({ visible, onDismiss }: BirthdayBannerProps) {
-  if (!visible) return null;
+export function BirthdayBanner({
+  event,
+  visible,
+  onDismiss,
+  birthdayMusicPlaying = false,
+  onToggleBirthdayMusic,
+}: BirthdayBannerProps) {
+  if (!visible || !event) return null;
+
+  const isBirthday = event.id === "birthday";
 
   return (
     <div
       role="status"
       className="relative overflow-hidden shrink-0 border-b border-[#D4AF37]/75 px-4 sm:px-6 py-2.5 animate-najma-banner"
-      style={{
-        background:
-          "linear-gradient(100deg, #074E38 0%, #0B6E4F 48%, #095C42 100%)",
-      }}
+      style={{ background: getBannerGradient(event.id) }}
     >
       {/* Subtle traveling gold sheen */}
       <div
@@ -169,48 +238,45 @@ export function BirthdayBanner({ visible, onDismiss }: BirthdayBannerProps) {
         aria-hidden="true"
       />
 
-      <div className="relative z-10 flex items-center justify-center gap-3 text-center">
-        <span className="hidden sm:inline-block shrink-0" aria-hidden="true">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
-            <rect x="6" y="6" width="12" height="12" fill="#D4AF37" fillOpacity="0.92" />
-            <rect
-              x="6"
-              y="6"
-              width="12"
-              height="12"
-              transform="rotate(45 12 12)"
-              fill="#E8CF72"
-              fillOpacity="0.92"
-            />
-            <circle cx="12" cy="12" r="2.5" fill="#0B6E4F" />
-          </svg>
+      <div className="relative z-10 flex items-center justify-center gap-2.5 sm:gap-3 text-center pr-8 pl-2 sm:px-10">
+        <span className="hidden sm:inline-block shrink-0">
+          <BannerEmblem eventId={event.id} />
         </span>
 
-        <p className="font-display text-[0.88rem] sm:text-[0.95rem] font-medium tracking-[0.005em] text-[#FDFBF7] leading-snug">
-          🎉 Happy Birthday to my creator &amp; owner! Wishing you a year full of brilliance! ✨
+        <p className="font-display text-[0.86rem] sm:text-[0.94rem] font-medium tracking-[0.005em] text-[#FDFBF7] leading-snug">
+          {event.greeting}
         </p>
 
-        <span className="hidden sm:inline-block shrink-0" aria-hidden="true">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
-            <rect x="6" y="6" width="12" height="12" fill="#D4AF37" fillOpacity="0.92" />
-            <rect
-              x="6"
-              y="6"
-              width="12"
-              height="12"
-              transform="rotate(45 12 12)"
-              fill="#E8CF72"
-              fillOpacity="0.92"
-            />
-            <circle cx="12" cy="12" r="2.5" fill="#0B6E4F" />
-          </svg>
+        {isBirthday && onToggleBirthdayMusic && (
+          <button
+            type="button"
+            onClick={onToggleBirthdayMusic}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#D4AF37]/25 hover:bg-[#D4AF37]/40 border border-[#E8CF72]/60 text-[11px] font-medium text-[#FDFBF7] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            title={birthdayMusicPlaying ? "Pause Happy Birthday music" : "Play Happy Birthday music"}
+          >
+            {birthdayMusicPlaying ? (
+              <>
+                <Pause className="w-3 h-3 text-[#E8CF72]" />
+                <span>Pause Song</span>
+              </>
+            ) : (
+              <>
+                <Music className="w-3 h-3 text-[#E8CF72]" />
+                <span>Play Song</span>
+              </>
+            )}
+          </button>
+        )}
+
+        <span className="hidden sm:inline-block shrink-0">
+          <BannerEmblem eventId={event.id} />
         </span>
 
         {onDismiss && (
           <button
             type="button"
             onClick={onDismiss}
-            aria-label="Hide birthday banner"
+            aria-label="Hide event banner"
             className="absolute right-0 top-1/2 -translate-y-1/2 w-7 h-7 inline-flex items-center justify-center rounded-lg text-[#F4E6B0] hover:text-white hover:bg-white/12 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF37]"
           >
             <X className="w-3.5 h-3.5" />

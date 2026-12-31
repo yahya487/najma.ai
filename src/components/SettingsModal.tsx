@@ -17,16 +17,26 @@ import {
 } from "lucide-react";
 import type {
   AudioClipConfig,
+  EventMode,
   ImageStyle,
   NajmaSettings,
   PersonalityPreset,
   PptxTheme,
   ResponseStyle,
+  SeasonMode,
   SpeechLang,
   VoiceCloneConfig,
   ZelligeTheme,
 } from "../types";
-import { getFemaleVoices, speakWithBrowserFallback } from "../lib/voice";
+import { resolveSeason, SEASON_META } from "../lib/season";
+import { EVENT_OPTIONS, getMonthNames } from "../lib/events";
+import {
+  GEMINI_ACCENTS,
+  GEMINI_STYLES,
+  GEMINI_VOICES,
+  speakWithBrowserFallback,
+  synthesizeGeminiSpeech,
+} from "../lib/voice";
 import { ambientMusic } from "../lib/ambientMusic";
 
 type SettingsTab = "general" | "brain" | "voice" | "creations" | "data";
@@ -195,36 +205,71 @@ export function SettingsModal({
   if (!open) return null;
 
   const handleTestVoice = async () => {
+    const accentMeta =
+      GEMINI_ACCENTS.find((a) => a.id === settings.geminiAccent) || GEMINI_ACCENTS[0];
     const sample =
-      settings.speechLang === "ar-MA"
-        ? "سلام! أنا نجمة، أذهب إلى ما بعد الحدود."
-        : settings.speechLang === "fr-FR"
-        ? "Salam! Je suis Najma, au-delà des limites."
-        : "Salam! I am Najma, going beyond the limits.";
-    setTestNotice("Generating spoken audio via Gemini…");
+      settings.geminiAccent === "auto"
+        ? settings.speechLang === "ar-MA"
+          ? "سلام! أنا نجمة، صوتي طبيعي ودافئ، ومستعدة نمشي معاك لما بعد الحدود."
+          : settings.speechLang === "fr-FR"
+            ? "Salam ! Je suis Najma, toujours prête à aller au-delà des limites avec toi."
+            : accentMeta.sample
+        : accentMeta.sample;
+
+    setTestNotice("Generating Najma voice sample…");
     setTestingVoice(true);
 
+    if (testAudioRef.current) {
+      testAudioRef.current.pause();
+      testAudioRef.current.src = "";
+      testAudioRef.current = null;
+    }
+
+    const res = await synthesizeGeminiSpeech(sample, {
+      voice: settings.geminiVoice,
+      accent: settings.geminiAccent,
+      style: settings.geminiStyle,
+      lang: settings.speechLang,
+      personality: settings.personalityPreset,
+    });
+
+    if (res.ok && res.audioDataUrl) {
+      const audio = new Audio(res.audioDataUrl);
+      audio.playbackRate = Math.min(1.5, Math.max(0.7, settings.speechRate));
+      testAudioRef.current = audio;
+      setTestNotice(`Playing ${res.voice || settings.geminiVoice} (${res.language || settings.geminiAccent})`);
+      audio.onended = () => {
+        if (testAudioRef.current === audio) testAudioRef.current = null;
+        setTestingVoice(false);
+        setTestNotice(null);
+      };
+      audio.onerror = () => {
+        if (testAudioRef.current === audio) testAudioRef.current = null;
+        setTestingVoice(false);
+        setTestNotice("Unable to play generated audio clip.");
+      };
+      try {
+        await audio.play();
+      } catch {
+        setTestingVoice(false);
+        setTestNotice("Browser blocked audio playback. Click again to play.");
+      }
+      return;
+    }
+
+    setTestNotice(
+      res.error
+        ? `${res.error} — trying browser fallback.`
+        : "Najma voice unavailable — trying browser fallback."
+    );
     speakWithBrowserFallback(sample, {
       voiceName: settings.browserVoiceName,
       rate: settings.speechRate,
       pitch: settings.speechPitch,
       lang: settings.speechLang,
-      onStart: () => {
-        setTestNotice(null);
-      },
-      onEnd: () => {
-        setTestingVoice(false);
-        setTestNotice(null);
-      },
-      onError: (msg) => {
-        setTestingVoice(false);
-        setTestNotice(`Speech error: ${msg}`);
-      },
+      onEnd: () => setTestingVoice(false),
+      onError: () => setTestingVoice(false),
     });
-
-    window.setTimeout(() => {
-      setTestingVoice(false);
-    }, 8000);
   };
 
   const previewCloneSrc = voiceClone
@@ -329,6 +374,76 @@ export function SettingsModal({
                 />
               </div>
 
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-semibold text-[#0F3D68]">
+                    Your birthday
+                  </label>
+                  {settings.userBirthday && (
+                    <button
+                      type="button"
+                      onClick={() => onChangeSettings({ userBirthday: null })}
+                      className="text-[11px] text-[#8E6F1A] hover:underline cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <select
+                    aria-label="Birthday month"
+                    value={settings.userBirthday?.month ?? ""}
+                    onChange={(e) => {
+                      const month = Number(e.target.value);
+                      if (!month) {
+                        onChangeSettings({ userBirthday: null });
+                        return;
+                      }
+                      onChangeSettings({
+                        userBirthday: {
+                          month,
+                          day: settings.userBirthday?.day ?? 1,
+                        },
+                      });
+                    }}
+                    className="h-10 rounded-xl border border-[#D4AF37]/42 bg-white px-3 text-sm text-[#12263A] focus:outline-none focus:ring-2 focus:ring-[#6050DC]/35"
+                  >
+                    <option value="">Month…</option>
+                    {getMonthNames().map((m, idx) => (
+                      <option key={m} value={idx + 1}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Birthday day"
+                    value={settings.userBirthday?.day ?? ""}
+                    disabled={!settings.userBirthday?.month}
+                    onChange={(e) => {
+                      const day = Number(e.target.value);
+                      if (!settings.userBirthday?.month || !day) return;
+                      onChangeSettings({
+                        userBirthday: {
+                          month: settings.userBirthday.month,
+                          day,
+                        },
+                      });
+                    }}
+                    className="h-10 rounded-xl border border-[#D4AF37]/42 bg-white px-3 text-sm text-[#12263A] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#6050DC]/35"
+                  >
+                    <option value="">Day…</option>
+                    {Array.from({ length: 31 }, (_, i) => i + 1).map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <p className="text-[11px] text-[#607590]">
+                  On your birthday each year, Najma wishes you Happy Birthday with festive visuals and birthday music.
+                </p>
+              </div>
+
               <div className="space-y-2">
                 <p className="text-xs font-semibold text-[#0F3D68]">Personality Preset</p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -417,24 +532,94 @@ export function SettingsModal({
                 />
               </div>
 
-              <label className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-[#D4AF37]/32 bg-white cursor-pointer">
-                <div>
-                  <p className="text-xs font-semibold text-[#0F3D68]">
-                    Seasonal Idle Animations
-                  </p>
-                  <p className="text-[11px] text-[#607590] mt-0.5">
-                    Snow, blossoms, sunbeams, or autumn leaves after 4 seconds idle.
-                  </p>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={settings.seasonalAnimations}
-                  onChange={(e) =>
-                    onChangeSettings({ seasonalAnimations: e.target.checked })
-                  }
-                  className="w-4 h-4 accent-[#0B6E4F] shrink-0"
-                />
-              </label>
+              <div className="p-3.5 rounded-xl border border-[#D4AF37]/32 bg-white space-y-3">
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <div>
+                    <p className="text-xs font-semibold text-[#0F3D68]">
+                      Seasonal &amp; Event Atmosphere
+                    </p>
+                    <p className="text-[11px] text-[#607590] mt-0.5">
+                      {settings.seasonalAnimations
+                        ? `${SEASON_META[resolveSeason(settings.seasonMode)].months} · ${SEASON_META[resolveSeason(settings.seasonMode)].description}`
+                        : "Seasonal particles and event effects are turned off."}
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.seasonalAnimations}
+                    onChange={(e) =>
+                      onChangeSettings({ seasonalAnimations: e.target.checked })
+                    }
+                    className="w-4 h-4 accent-[#0B6E4F] shrink-0"
+                  />
+                </label>
+
+                {settings.seasonalAnimations && (
+                  <>
+                    <div className="space-y-1.5">
+                      <p className="text-[11px] font-medium text-[#4B617A]">Season</p>
+                      <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#F5F0E6]">
+                        {(
+                          [
+                            ["auto", "Auto"],
+                            ["winter", "Winter"],
+                            ["spring", "Spring"],
+                            ["summer", "Summer"],
+                            ["autumn", "Autumn"],
+                          ] as Array<[SeasonMode, string]>
+                        ).map(([id, label]) => {
+                          const active = (settings.seasonMode || "auto") === id;
+                          return (
+                            <button
+                              key={id}
+                              type="button"
+                              onClick={() => onChangeSettings({ seasonMode: id })}
+                              className={`flex-1 min-w-[54px] px-2.5 py-1.5 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                                active
+                                  ? "bg-white text-[#0F3D68] shadow-sm border border-[#D4AF37]/40"
+                                  : "text-[#607590] hover:text-[#0F3D68]"
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5 pt-1 border-t border-[#D4AF37]/20">
+                      <p className="text-[11px] font-medium text-[#4B617A]">
+                        Special Events (Morocco Match Day, Islamic Holidays &amp; National Days)
+                      </p>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                        {EVENT_OPTIONS.map((ev) => {
+                          const active = (settings.eventMode || "auto") === ev.id;
+                          return (
+                            <button
+                              key={ev.id}
+                              type="button"
+                              onClick={() =>
+                                onChangeSettings({ eventMode: ev.id as EventMode })
+                              }
+                              title={ev.description}
+                              className={`px-2 py-1.5 rounded-lg text-[11px] font-medium border whitespace-nowrap truncate transition-colors cursor-pointer ${
+                                active
+                                  ? "bg-[#0F3D68] text-[#FDFBF7] border-[#D4AF37]"
+                                  : "bg-[#FAF7EE] text-[#0F3D68] border-[#D4AF37]/28 hover:bg-[#FAF4E0]"
+                              }`}
+                            >
+                              {ev.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="text-[10.5px] text-[#607590]">
+                        {EVENT_OPTIONS.find((e) => e.id === (settings.eventMode || "auto"))?.description}
+                      </p>
+                    </div>
+                  </>
+                )}
+              </div>
 
               {/* Ambient Moroccan Background Music settings */}
               <div className="p-4 rounded-xl border border-[#D4AF37]/38 bg-[#FAF6EC] space-y-3">
@@ -575,107 +760,140 @@ export function SettingsModal({
                 </div>
               </div>
 
-              <label className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-[#D4AF37]/32 bg-white cursor-pointer">
-                <div>
-                  <p className="text-xs font-semibold text-[#0F3D68]">
-                    Always Use Deep Thinking
-                  </p>
-                  <p className="text-[11px] text-[#607590] mt-0.5">
-                    When off, simple chats reply instantly and Najma automatically thinks deeply for math, logic, and coding tasks.
-                  </p>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={settings.deepThinking}
-                  onChange={(e) =>
-                    onChangeSettings({ deepThinking: e.target.checked })
-                  }
-                  className="w-4 h-4 accent-[#0B6E4F] shrink-0"
-                />
-              </label>
+              <div className="p-3.5 rounded-xl border border-[#D4AF37]/32 bg-[#FAF6EC]/70">
+                <p className="text-xs font-semibold text-[#0F3D68]">
+                  Instant Response Mode Active
+                </p>
+                <p className="text-[11px] text-[#607590] mt-0.5">
+                  Deep-thinking delays are turned off so Najma replies right away with zero lag.
+                </p>
+              </div>
             </>
           )}
 
           {tab === "voice" && (
             <>
-              {/* Natural Female Browser Voice dropdown */}
+              {/* Najma Voice selector */}
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-[#0F3D68]">
+                  Najma Voice
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {GEMINI_VOICES.map((v) => {
+                    const active = settings.geminiVoice === v.id;
+                    return (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => onChangeSettings({ geminiVoice: v.id })}
+                        className={`text-left px-3 py-2.5 rounded-xl border transition-all cursor-pointer ${
+                          active
+                            ? "border-[#D4AF37] bg-[#FAF4E0]/85 ring-2 ring-[#D4AF37]/30"
+                            : "border-[#D4AF37]/30 bg-white hover:bg-[#FAF7EE]"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-[#0F3D68]">{v.name}</span>
+                          <span className="text-[10px] font-medium text-[#8E6F1A]">{v.tone}</span>
+                        </div>
+                        <p className="text-[11px] text-[#607590] mt-0.5">{v.vibe}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Accent / Dialect selector */}
               <div className="space-y-1.5">
                 <label
-                  htmlFor="settings-browser-voice"
+                  htmlFor="settings-gemini-accent"
                   className="block text-xs font-semibold text-[#0F3D68]"
                 >
-                  Natural Female Voice
+                  Accent & Dialect
                 </label>
                 <select
-                  id="settings-browser-voice"
-                  value={settings.browserVoiceName}
-                  onChange={(e) =>
-                    onChangeSettings({ browserVoiceName: e.target.value })
-                  }
+                  id="settings-gemini-accent"
+                  value={settings.geminiAccent}
+                  onChange={(e) => {
+                    const nextAccent = e.target.value as NajmaSettings["geminiAccent"];
+                    const langSync: Partial<NajmaSettings> =
+                      nextAccent === "fr-FR"
+                        ? { speechLang: "fr-FR" }
+                        : nextAccent === "ar-MA" || nextAccent === "ar-EG"
+                          ? { speechLang: "ar-MA" }
+                          : nextAccent === "en-US" || nextAccent === "en-GB"
+                            ? { speechLang: "en-US" }
+                            : {};
+                    onChangeSettings({ geminiAccent: nextAccent, ...langSync });
+                  }}
                   className="w-full h-10 rounded-xl border border-[#D4AF37]/42 bg-white px-3 text-xs text-[#12263A] focus:outline-none focus:ring-2 focus:ring-[#6050DC]/35"
                 >
-                  <option value="">Automatic Best Female Voice</option>
-                  {getFemaleVoices().map((v) => (
-                    <option key={`${v.name}-${v.lang}`} value={v.name}>
-                      {v.name} ({v.lang})
+                  {GEMINI_ACCENTS.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.label}
                     </option>
                   ))}
                 </select>
+                <p className="text-[11px] text-[#607590]">
+                  Shapes both how Najma pronounces words and the phrasing she uses when replying.
+                </p>
               </div>
 
-              {/* Speed & Pitch sliders */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <label htmlFor="settings-speed" className="font-semibold text-[#0F3D68]">
-                      Speech Speed
-                    </label>
-                    <span className="tabular-nums text-[#607590]">
-                      {settings.speechRate.toFixed(1)}x
-                    </span>
-                  </div>
-                  <input
-                    id="settings-speed"
-                    type="range"
-                    min={0.7}
-                    max={1.5}
-                    step={0.1}
-                    value={settings.speechRate}
-                    onChange={(e) =>
-                      onChangeSettings({ speechRate: parseFloat(e.target.value) })
-                    }
-                    className="w-full accent-[#0F3D68]"
-                  />
+              {/* Speaking Style selector */}
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-[#0F3D68]">
+                  Speaking Style (Way to Talk)
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {GEMINI_STYLES.map((s) => {
+                    const active = settings.geminiStyle === s.id;
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => onChangeSettings({ geminiStyle: s.id })}
+                        className={`text-left px-3 py-2.5 rounded-xl border transition-all cursor-pointer ${
+                          active
+                            ? "border-[#D4AF37] bg-[#FAF4E0]/85 ring-2 ring-[#D4AF37]/30"
+                            : "border-[#D4AF37]/30 bg-white hover:bg-[#FAF7EE]"
+                        }`}
+                      >
+                        <p className="text-xs font-semibold text-[#0F3D68]">{s.label}</p>
+                        <p className="text-[11px] text-[#607590] mt-0.5">{s.desc}</p>
+                      </button>
+                    );
+                  })}
                 </div>
+              </div>
 
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <label htmlFor="settings-pitch" className="font-semibold text-[#0F3D68]">
-                      Pitch
-                    </label>
-                    <span className="tabular-nums text-[#607590]">
-                      {settings.speechPitch.toFixed(1)}
-                    </span>
-                  </div>
-                  <input
-                    id="settings-pitch"
-                    type="range"
-                    min={0.7}
-                    max={1.3}
-                    step={0.1}
-                    value={settings.speechPitch}
-                    onChange={(e) =>
-                      onChangeSettings({ speechPitch: parseFloat(e.target.value) })
-                    }
-                    className="w-full accent-[#0F3D68]"
-                  />
+              {/* Speed slider */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <label htmlFor="settings-speed" className="font-semibold text-[#0F3D68]">
+                    Playback Speed
+                  </label>
+                  <span className="tabular-nums text-[#607590]">
+                    {settings.speechRate.toFixed(1)}x
+                  </span>
                 </div>
+                <input
+                  id="settings-speed"
+                  type="range"
+                  min={0.7}
+                  max={1.5}
+                  step={0.1}
+                  value={settings.speechRate}
+                  onChange={(e) =>
+                    onChangeSettings({ speechRate: parseFloat(e.target.value) })
+                  }
+                  className="w-full accent-[#0F3D68]"
+                />
               </div>
 
               {/* Microphone language selector */}
               <div className="space-y-1.5">
                 <label htmlFor="settings-speech-lang" className="block text-xs font-semibold text-[#0F3D68]">
-                  Speech Recognition Language
+                  Microphone Input Language
                 </label>
                 <select
                   id="settings-speech-lang"
@@ -685,7 +903,7 @@ export function SettingsModal({
                   }
                   className="w-full h-10 rounded-xl border border-[#D4AF37]/42 bg-white px-3 text-xs text-[#12263A] focus:outline-none focus:ring-2 focus:ring-[#6050DC]/35"
                 >
-                  <option value="en-US">English (US)</option>
+                  <option value="en-US">English</option>
                   <option value="fr-FR">Français</option>
                   <option value="ar-MA">العربية (المغرب)</option>
                 </select>

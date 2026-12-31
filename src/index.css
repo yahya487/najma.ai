@@ -472,6 +472,231 @@
   animation: najma-mic-pulse 1.4s ease-in-out infinite;
 }
 
+/* Seasonal atmosphere washes (pointer-events-none background depth tint) */
+.season-atmosphere-winter {
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(186, 230, 253, 0.24) 0%, transparent 62%),
+    radial-gradient(ellipse at 0% 100%, rgba(125, 211, 252, 0.16) 0%, transparent 50%),
+    radial-gradient(ellipse at 100% 100%, rgba(224, 242, 254, 0.18) 0%, transparent 52%);
+}
+
+.season-atmosphere-spring {
+  background:
+    radial-gradient(ellipse at 18% 8%, rgba(249, 200, 217, 0.22) 0%, transparent 55%),
+    radial-gradient(ellipse at 85% 92%, rgba(133, 182, 141, 0.16) 0%, transparent 50%);
+}
+
+.season-atmosphere-summer {
+  background:
+    radial-gradient(ellipse at 82% 0%, rgba(246, 217, 124, 0.24) 0%, transparent 58%),
+    radial-gradient(ellipse at 12% 100%, rgba(212, 175, 55, 0.14) 0%, transparent 52%);
+}
+
+.season-atmosphere-autumn {
+  background:
+    radial-gradient(ellipse at 15% 12%, rgba(217, 119, 43, 0.18) 0%, transparent 56%),
+    radial-gradient(ellipse at 85% 90%, rgba(200, 90, 50, 0.16) 0%, transparent 52%);
+}
+
+/* Interactive Seasonal Composer states when mouse leaves & input is unfocused */
+.composer-season-winter {
+  border-color: rgba(125, 198, 245, 0.92);
+  box-shadow:
+    0 12px 30px -10px rgba(56, 145, 214, 0.34),
+    0 0 0 2px rgba(224, 242, 254, 0.65),
+    inset 0 0 24px rgba(186, 230, 253, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+.composer-frost-sheen {
+  background:
+    linear-gradient(
+      128deg,
+      rgba(224, 242, 254, 0.34) 0%,
+      rgba(255, 255, 255, 0.12) 32%,
+      rgba(186, 230, 253, 0.26) 54%,
+      rgba(255, 255, 255, 0.08) 76%,
+      rgba(186, 230, 253, 0.3) 100%
+    );
+}
+
+.composer-frost-sheen::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    112deg,
+    transparent 20%,
+    rgba(255, 255, 255, 0.42) 48%,
+    rgba(186, 230, 253, 0.28) 54%,
+    transparent 76%
+  );
+  animation: najma-gold-shimmer 6.4s ease-in-out infinite;
+}
+
+.composer-season-spring {
+  border-color: rgba(244, 168, 195, 0.8);
+  box-shadow:
+    0 10px 26px -12px rgba(200, 90, 115, 0.24),
+    0 0 0 1px rgba(133, 182, 141, 0.25),
+    inset 0 0 18px rgba(249, 200, 217, 0.22);
+}
+
+.composer-spring-sheen {
+  background: linear-gradient(
+    130deg,
+    rgba(249, 200, 217, 0.18) 0%,
+    transparent 48%,
+    rgba(133, 182, 141, 0.14) 100%
+  );
+}
+
+.composer-season-summer {
+  border-color: rgba(212, 175, 55, 0.85);
+  box-shadow:
+    0 12px 28px -10px rgba(212, 175, 55, 0.32),
+    inset 0 0 18px rgba(246, 217, 124, 0.22);
+}
+
+.composer-summer-sheen {
+  background: linear-gradient(
+    122deg,
+    rgba(246, 217, 124, 0.2) 0%,
+    transparent 45%,
+    rgba(212, 175, 55, 0.15) 100%
+  );
+}
+
+.composer-summer-sheen::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    108deg,
+    transparent 24%,
+    rgba(255, 244, 196, 0.45) 50%,
+    transparent 74%
+  );
+  animation: najma-gold-shimmer 5.8s ease-in-out infinite;
+}
+
+.composer-season-autumn {
+  border-color: rgba(200, 90, 50, 0.65);
+  box-shadow:
+    0 10px 26px -12px rgba(180, 67, 36, 0.26),
+    inset 0 0 18px rgba(217, 119, 43, 0.16);
+}
+
+.composer-autumn-sheen {
+  background: linear-gradient(
+    132deg,
+    rgba(217, 119, 43, 0.14) 0%,
+    transparent 50%,
+    rgba(200, 90, 50, 0.12) 100%
+  );
+}
+
+[data-theme="midnight"] .composer-season-winter {
+  border-color: rgba(186, 230, 253, 0.85);
+  box-shadow:
+    0 12px 32px -8px rgba(125, 211, 252, 0.34),
+    inset 0 0 28px rgba(186, 230, 253, 0.22);
+}
+
+[data-season="winter"] .najma-glass-shell {
+  border-color: rgba(165, 214, 247, 0.62);
+}
+
+[data-season="spring"] .najma-glass-shell {
+  border-color: rgba(232, 184, 200, 0.62);
+}
+
+[data-season="summer"] .najma-glass-shell {
+  border-color: rgba(212, 175, 55, 0.68);
+}
+
+[data-season="autumn"] .najma-glass-shell {
+  border-color: rgba(208, 126, 72, 0.58);
+}
+
+/* Special Event atmosphere washes (Morocco, Islamic holidays, Birthdays) */
+.event-atmosphere-morocco {
+  background:
+    radial-gradient(ellipse at 12% 10%, rgba(193, 39, 45, 0.24) 0%, transparent 56%),
+    radial-gradient(ellipse at 88% 88%, rgba(0, 98, 51, 0.24) 0%, transparent 56%),
+    radial-gradient(ellipse at 50% 0%, rgba(212, 175, 55, 0.14) 0%, transparent 52%);
+}
+
+.event-atmosphere-islamic {
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(11, 110, 79, 0.26) 0%, transparent 60%),
+    radial-gradient(ellipse at 18% 92%, rgba(212, 175, 55, 0.2) 0%, transparent 54%),
+    radial-gradient(ellipse at 84% 12%, rgba(232, 207, 114, 0.18) 0%, transparent 50%);
+}
+
+.event-atmosphere-birthday {
+  background:
+    radial-gradient(ellipse at 20% 8%, rgba(212, 175, 55, 0.22) 0%, transparent 56%),
+    radial-gradient(ellipse at 82% 90%, rgba(11, 110, 79, 0.2) 0%, transparent 54%);
+}
+
+.composer-event-morocco {
+  border-color: rgba(193, 39, 45, 0.78);
+  box-shadow:
+    0 12px 28px -10px rgba(193, 39, 45, 0.26),
+    0 0 0 1px rgba(0, 98, 51, 0.45),
+    inset 0 0 18px rgba(0, 98, 51, 0.1);
+}
+
+.composer-morocco-sheen {
+  background: linear-gradient(
+    125deg,
+    rgba(193, 39, 45, 0.13) 0%,
+    transparent 45%,
+    rgba(0, 98, 51, 0.13) 100%
+  );
+}
+
+.composer-event-islamic {
+  border-color: rgba(212, 175, 55, 0.85);
+  box-shadow:
+    0 12px 28px -10px rgba(11, 110, 79, 0.3),
+    0 0 0 1px rgba(232, 207, 114, 0.42),
+    inset 0 0 22px rgba(212, 175, 55, 0.16);
+}
+
+.composer-islamic-sheen {
+  background: linear-gradient(
+    130deg,
+    rgba(11, 110, 79, 0.12) 0%,
+    rgba(232, 207, 114, 0.12) 50%,
+    rgba(11, 110, 79, 0.12) 100%
+  );
+}
+
+.composer-event-birthday {
+  border-color: rgba(212, 175, 55, 0.9);
+  box-shadow:
+    0 12px 30px -10px rgba(212, 175, 55, 0.38),
+    0 0 0 1px rgba(11, 110, 79, 0.35),
+    inset 0 0 22px rgba(232, 207, 114, 0.2);
+}
+
+[data-event="morocco-match"] .najma-glass-shell,
+[data-event="morocco-national"] .najma-glass-shell {
+  border-color: rgba(193, 39, 45, 0.56);
+}
+
+[data-event="ramadan"] .najma-glass-shell,
+[data-event="eid-al-fitr"] .najma-glass-shell,
+[data-event="eid-al-adha"] .najma-glass-shell,
+[data-event="arafah"] .najma-glass-shell,
+[data-event="islamic-new-year"] .najma-glass-shell,
+[data-event="mawlid"] .najma-glass-shell,
+[data-event="birthday"] .najma-glass-shell {
+  border-color: rgba(212, 175, 55, 0.72);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-najma-spin,
   .animate-najma-enter,
@@ -479,7 +704,9 @@
   .animate-najma-banner,
   .najma-birthday-shimmer,
   .najma-wave-bar,
-  .najma-mic-active {
+  .najma-mic-active,
+  .composer-frost-sheen::after,
+  .composer-summer-sheen::after {
     animation: none;
   }
 

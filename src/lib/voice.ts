@@ -1,4 +1,73 @@
-import type { SpeechLang } from "../types";
+import type {
+  GeminiAccent,
+  GeminiSpeechStyle,
+  GeminiVoiceName,
+  PersonalityPreset,
+  SpeechLang,
+} from "../types";
+
+export const GEMINI_VOICES: Array<{
+  id: GeminiVoiceName;
+  name: string;
+  vibe: string;
+  tone: string;
+}> = [
+  { id: "Kore", name: "Kore", vibe: "Warm & articulate", tone: "Female · Default" },
+  { id: "Zephyr", name: "Zephyr", vibe: "Bright & airy", tone: "Female" },
+  { id: "Puck", name: "Puck", vibe: "Lively & upbeat", tone: "Expressive" },
+  { id: "Charon", name: "Charon", vibe: "Calm & deep", tone: "Grounded" },
+  { id: "Fenrir", name: "Fenrir", vibe: "Bold & dynamic", tone: "Strong" },
+];
+
+export const GEMINI_ACCENTS: Array<{
+  id: GeminiAccent;
+  label: string;
+  sample: string;
+}> = [
+  {
+    id: "auto",
+    label: "Auto-Detect (Follows Reply Language)",
+    sample: "Salam! I'm Najma, speaking with a natural studio voice — going beyond the limits.",
+  },
+  {
+    id: "en-US",
+    label: "English (American)",
+    sample: "Hey there! I'm Najma, here and ready to go beyond the limits with you.",
+  },
+  {
+    id: "en-GB",
+    label: "English (British)",
+    sample: "Lovely to hear from you! I'm Najma — shall we go beyond the limits today?",
+  },
+  {
+    id: "fr-FR",
+    label: "Français (France)",
+    sample: "Salam ! Je suis Najma, toujours prête à aller au-delà des limites avec toi.",
+  },
+  {
+    id: "ar-MA",
+    label: "العربية (المغرب / Darija)",
+    sample: "سلام! أنا نجمة، صوتي طبيعي ودافئ، ومستعدة نمشي معاك لما بعد الحدود.",
+  },
+  {
+    id: "ar-EG",
+    label: "العربية (مصر / Egyptian)",
+    sample: "أهلاً بيك! أنا نجمة، جاهزة أساعدك ونوصل سوا لما بعد الحدود.",
+  },
+];
+
+export const GEMINI_STYLES: Array<{
+  id: GeminiSpeechStyle;
+  label: string;
+  desc: string;
+}> = [
+  { id: "natural", label: "Natural Conversational", desc: "Balanced, human-like pacing" },
+  { id: "warm", label: "Warm & Friendly", desc: "Kind, inviting, gentle tone" },
+  { id: "energetic", label: "Energetic & Playful", desc: "Upbeat, lively, smiling voice" },
+  { id: "calm", label: "Calm & Soothing", desc: "Soft, relaxed, thoughtful pace" },
+  { id: "teacher", label: "Clear Teacher", desc: "Articulate, reassuring, steady" },
+  { id: "storyteller", label: "Expressive Storyteller", desc: "Rich emotion and natural pauses" },
+];
 
 export function stripMarkdownForSpeech(raw: string, maxChars = 1400): string {
   const cleaned = raw
@@ -26,7 +95,9 @@ export function stripMarkdownForSpeech(raw: string, maxChars = 1400): string {
   const lastPeriod = Math.max(
     sliced.lastIndexOf(". "),
     sliced.lastIndexOf("! "),
-    sliced.lastIndexOf("? ")
+    sliced.lastIndexOf("? "),
+    sliced.lastIndexOf("؟ "),
+    sliced.lastIndexOf("، ")
   );
   if (lastPeriod > maxChars * 0.6) {
     return sliced.slice(0, lastPeriod + 1).trim();
@@ -44,7 +115,70 @@ export function stopBrowserSpeech(): void {
   }
 }
 
-const MALE_VOICE_REGEX = /david|mark|maged|tarik|george|james|richard|mohamed|ahmed|male|zira|brian|ryan|tom|oliver|nathan|daniel|alex|fred|ralph|lee|edward|arthur|bruce|charles|herman|kevin|paul|peter|robert|steven|thomas|william|moe|rashid|naayf|hamed/i;
+export interface GeminiSpeechRequest {
+  voice?: GeminiVoiceName;
+  accent?: GeminiAccent;
+  style?: GeminiSpeechStyle;
+  lang?: SpeechLang;
+  personality?: PersonalityPreset;
+  signal?: AbortSignal;
+}
+
+export interface GeminiSpeechResult {
+  ok: boolean;
+  audioDataUrl?: string;
+  mimeType?: string;
+  voice?: string;
+  language?: string;
+  error?: string;
+}
+
+export async function synthesizeGeminiSpeech(
+  text: string,
+  options: GeminiSpeechRequest = {}
+): Promise<GeminiSpeechResult> {
+  const spokenText = stripMarkdownForSpeech(text, 1600);
+  if (!spokenText) {
+    return { ok: false, error: "Nothing to speak." };
+  }
+
+  try {
+    const res = await fetch("/api/tts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text: spokenText,
+        voice: options.voice || "Kore",
+        accent: options.accent || "auto",
+        style: options.style || "natural",
+        lang: options.lang || "en-US",
+        personality: options.personality || "default",
+      }),
+      signal: options.signal,
+    });
+
+    const data = (await res.json().catch(() => ({}))) as GeminiSpeechResult;
+    if (!res.ok || !data.ok || !data.audioDataUrl) {
+      return {
+        ok: false,
+        error: data.error || "Unable to generate Najma voice right now.",
+      };
+    }
+
+    return data;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      return { ok: false, error: "Cancelled" };
+    }
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Network error generating speech.",
+    };
+  }
+}
+
+const MALE_VOICE_REGEX =
+  /david|mark|maged|tarik|george|james|richard|mohamed|ahmed|male|brian|ryan|tom|oliver|nathan|daniel|alex|fred|ralph|lee|edward|arthur|bruce|charles|herman|kevin|paul|peter|robert|steven|thomas|william|moe|rashid|naayf|hamed/i;
 
 export function getFemaleVoices(): SpeechSynthesisVoice[] {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return [];
@@ -53,9 +187,7 @@ export function getFemaleVoices(): SpeechSynthesisVoice[] {
     const name = v.name || "";
     const lang = v.lang || "";
     if (MALE_VOICE_REGEX.test(name)) return false;
-    const isSupportedLang = lang.startsWith("en") || lang.startsWith("fr") || lang.startsWith("ar");
-    if (!isSupportedLang) return false;
-    return true;
+    return lang.startsWith("en") || lang.startsWith("fr") || lang.startsWith("ar");
   });
 }
 
@@ -111,7 +243,13 @@ export function speakWithBrowserFallback(
 
     const bestFemale =
       chosen ||
-      femaleVoices.find((v) => v.lang.startsWith(langPrefix) && /natural|samantha|aria|google|zira|hazel|catherine|amelie|fatima|laila|salma|yasmine|victoria|karen/i.test(v.name)) ||
+      femaleVoices.find(
+        (v) =>
+          v.lang.startsWith(langPrefix) &&
+          /natural|samantha|aria|google|zira|hazel|catherine|amelie|fatima|laila|salma|yasmine|victoria|karen/i.test(
+            v.name
+          )
+      ) ||
       femaleVoices.find((v) => v.lang.startsWith(langPrefix)) ||
       femaleVoices.find((v) => v.lang.startsWith("en")) ||
       femaleVoices[0];
@@ -151,10 +289,13 @@ export function speakWithBrowserFallback(
 }
 
 export async function synthesizeSpeechWithClone(
-  _text: string,
-  _audioBlobOrUrl?: any,
-  _signal?: AbortSignal
+  text: string,
+  _audioBlobOrUrl?: unknown,
+  signal?: AbortSignal
 ): Promise<{ ok: boolean; audioDataUrl?: string; fallback?: boolean }> {
+  const res = await synthesizeGeminiSpeech(text, { signal });
+  if (res.ok && res.audioDataUrl) {
+    return { ok: true, audioDataUrl: res.audioDataUrl };
+  }
   return { ok: false, fallback: true };
 }
-
