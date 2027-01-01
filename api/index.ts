@@ -698,7 +698,7 @@ const ai = new GoogleGenAI({
   },
 });
 
-// Dedicated v1beta client for Gemini TTS (gemini-3.8-flash-lite-tts / gemini-3.8-flash-tts).
+// Dedicated v1beta client for Najma Voice TTS (gemini-3.8-flash-tts / gemini-3.8-flash-lite-tts).
 const audioAi = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   apiVersion: "v1beta",
@@ -706,6 +706,9 @@ const audioAi = new GoogleGenAI({
     headers: { "User-Agent": "aistudio-build" },
   },
 });
+
+const TTS_MODELS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"] as const;
+const ttsModelCooldownUntil = new Map<string, number>();
 
 const GEMINI_VOICE_SET = new Set(["Kore", "Zephyr", "Puck", "Charon", "Fenrir"]);
 
@@ -1139,101 +1142,108 @@ app.use(express.json({ limit: "18mb" }));
       speechConfigEntry.language = targetLang;
     }
 
-    const maxAttempts = fastMode ? 1 : 3;
-    const attemptTimeoutMs = fastMode ? 5500 : 20000;
+    const availableModels = TTS_MODELS.filter(
+      (m) => Date.now() >= (ttsModelCooldownUntil.get(m) ?? 0)
+    );
+    const modelsToTry =
+      availableModels.length > 0 ? availableModels : [...TTS_MODELS];
+
+    const attemptTimeoutMs = fastMode ? 12000 : 20000;
     let lastErr: unknown = null;
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-      try {
-        const ttsPromise = audioAi.interactions.create({
-          model: "gemini-3.8-flash-lite-tts",
-          input: [
-            {
-              type: "text",
-              text: genText,
-              annotations: [
-                {
-                  type: "speech_metadata",
-                  style: stylePrompt,
-                },
-              ],
-            },
-          ] as never,
-          response_format: { type: "audio" } as never,
-          generation_config: {
-            speech_config: [speechConfigEntry],
-          } as never,
-          store: false,
-        });
 
-        const interaction = await Promise.race([
-          ttsPromise,
-          new Promise<never>((_, reject) => {
-            timeoutHandle = setTimeout(() => {
-              reject(new Error("TTS_TIMEOUT"));
-            }, attemptTimeoutMs);
-          }),
-        ]);
-        if (timeoutHandle) clearTimeout(timeoutHandle);
+    for (const ttsModel of modelsToTry) {
+      const maxAttempts = fastMode ? 1 : 2;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const ttsPromise = audioAi.interactions.create({
+            model: ttsModel,
+            input: [
+              {
+                type: "text",
+                text: genText,
+                annotations: [
+                  {
+                    type: "speech_metadata",
+                    style: stylePrompt,
+                  },
+                ],
+              },
+            ] as never,
+            response_format: { type: "audio" } as never,
+            generation_config: {
+              speech_config: [speechConfigEntry],
+            } as never,
+            store: false,
+          });
 
-        const audio = interaction.output_audio;
-        if (!audio?.data) {
-          lastErr = new Error("Empty voice audio returned");
-          if (attempt < maxAttempts - 1) {
-            await new Promise((r) => setTimeout(r, 900 * (attempt + 1)));
-            continue;
+          const interaction = await Promise.race([
+            ttsPromise,
+            new Promise<never>((_, reject) => {
+              timeoutHandle = setTimeout(() => {
+                reject(new Error("TTS_TIMEOUT"));
+              }, attemptTimeoutMs);
+            }),
+          ]);
+          if (timeoutHandle) clearTimeout(timeoutHandle);
+
+          const audio = interaction.output_audio;
+          if (!audio?.data) {
+            lastErr = new Error("Empty voice audio returned");
+            if (attempt < maxAttempts - 1) {
+              await new Promise((r) => setTimeout(r, 700));
+              continue;
+            }
+            break;
           }
-          res.status(502).json({
-            ok: false,
-            error: "Najma Voice returned no audio. Please try again.",
+
+          const mimeType = audio.mime_type || "audio/wav";
+          res.json({
+            ok: true,
+            audioDataUrl: `data:${mimeType};base64,${audio.data}`,
+            mimeType,
+            voice: selectedVoice,
+            language: targetLang,
           });
           return;
-        }
-
-        const mimeType = audio.mime_type || "audio/wav";
-        res.json({
-          ok: true,
-          audioDataUrl: `data:${mimeType};base64,${audio.data}`,
-          mimeType,
-          voice: selectedVoice,
-          language: targetLang,
-        });
-        return;
-      } catch (err) {
-        if (timeoutHandle) clearTimeout(timeoutHandle);
-        lastErr = err;
-        const msg = err instanceof Error ? err.message.toUpperCase() : "";
-        if (msg === "TTS_TIMEOUT") {
-          if (attempt < maxAttempts - 1) {
+        } catch (err) {
+          if (timeoutHandle) clearTimeout(timeoutHandle);
+          lastErr = err;
+          const msg = err instanceof Error ? err.message.toUpperCase() : "";
+          const status =
+            typeof err === "object" &&
+            err !== null &&
+            "status" in err &&
+            typeof (err as { status?: unknown }).status === "number"
+              ? (err as { status: number }).status
+              : 0;
+          const isRateLimit =
+            status === 429 ||
+            msg.includes("429") ||
+            msg.includes("RESOURCE_EXHAUSTED") ||
+            msg.includes("RATE LIMIT");
+          if (isRateLimit) {
+            // Cool down the rate-limited model and immediately try the next TTS model
+            ttsModelCooldownUntil.set(ttsModel, Date.now() + 15 * 60_000);
+            break;
+          }
+          if (msg === "TTS_TIMEOUT") {
+            ttsModelCooldownUntil.set(ttsModel, Date.now() + 60_000);
+            break;
+          }
+          const isTransient =
+            status === 500 ||
+            status === 502 ||
+            status === 503 ||
+            status === 504 ||
+            msg.includes("UNAVAILABLE") ||
+            msg.includes("DEADLINE");
+          if (isTransient && attempt < maxAttempts - 1) {
+            await new Promise((r) => setTimeout(r, 700));
             continue;
           }
-          res.status(504).json({
-            ok: false,
-            error: "Najma Voice is busy right now.",
-          });
-          return;
+          break;
         }
-        const status =
-          typeof err === "object" &&
-          err !== null &&
-          "status" in err &&
-          typeof (err as { status?: unknown }).status === "number"
-            ? (err as { status: number }).status
-            : 0;
-        const isTransient =
-          status === 429 ||
-          status === 500 ||
-          status === 502 ||
-          status === 503 ||
-          status === 504 ||
-          msg.includes("RESOURCE_EXHAUSTED") ||
-          msg.includes("UNAVAILABLE") ||
-          msg.includes("DEADLINE");
-        if (isTransient && attempt < maxAttempts - 1) {
-          await new Promise((r) => setTimeout(r, 1100 * (attempt + 1)));
-          continue;
-        }
-        break;
       }
     }
 

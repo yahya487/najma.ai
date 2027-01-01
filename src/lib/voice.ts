@@ -380,7 +380,7 @@ export async function synthesizeGeminiSpeech(
     return { ok: false, error: "Nothing to speak." };
   }
 
-  const timeoutMs = options.fast ? 5800 : 25000;
+  const timeoutMs = options.fast ? 13000 : 25000;
   const controller = new AbortController();
   let timedOut = false;
 

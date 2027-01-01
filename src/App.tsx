@@ -47,7 +47,6 @@ import {
   saveVoiceClone,
 } from "./lib/storage";
 import {
-  extractSpeakableSentences,
   isStartVoiceChatCommand,
   isStopVoiceChatCommand,
   playCrystalClearVoice,
@@ -284,7 +283,6 @@ export default function App() {
   const voicePlaybackRef = useRef<VoicePlaybackHandle | null>(null);
   const speechQueueStopRef = useRef<(() => void) | null>(null);
   const speechAbortRef = useRef<AbortController | null>(null);
-  const ttsCooldownUntilRef = useRef<number>(0);
   const scrollRef = useRef<HTMLDivElement>(null);
   const shouldStickToBottomRef = useRef(true);
 
@@ -455,121 +453,71 @@ export default function App() {
       const controller = new AbortController();
       abortRef.current = controller;
 
-      // Instant sentence-by-sentence streaming TTS queue for low-latency live voice chat
-      let speechBuffer = "";
+      // Single-request live voice playback started the instant streaming finishes
+      // (keeps Najma's exact voice consistent across the entire reply & conserves daily quota)
+      let fullReplyText = "";
       let speechCancelled = false;
-      let speechStreamDone = false;
-      let speechPlaying = false;
-      let hasStartedAnyAudio = false;
       let activeQueueHandle: VoicePlaybackHandle | null = null;
       const speechQueueAbort = new AbortController();
-      const queuedAudio: Array<{
-        text: string;
-        promise: Promise<Awaited<ReturnType<typeof synthesizeGeminiSpeech>>>;
-      }> = [];
 
-      const finalizeLiveSpeech = () => {
-        speechPlaying = false;
-        activeQueueHandle = null;
-        if (voicePlaybackRef.current) {
-          voicePlaybackRef.current = null;
-        }
-        setSpeakingMsgId(null);
-        setSpeechLoadingMsgId(null);
-        if (!speechCancelled && autoListenAfter && voiceChatActiveRef.current) {
-          setListenTrigger((n) => n + 1);
-        }
-      };
-
-      const pumpSpeechQueue = () => {
-        if (speechCancelled || speechPlaying) return;
-        const nextItem = queuedAudio.shift();
-        if (!nextItem) {
-          if (speechStreamDone && !hasStartedAnyAudio) {
-            finalizeLiveSpeech();
-          } else if (speechStreamDone) {
-            finalizeLiveSpeech();
-          }
-          return;
-        }
-
-        speechPlaying = true;
-        if (!hasStartedAnyAudio) {
-          setSpeechLoadingMsgId(assistantMsgId);
-        }
-
+      const speakFullReplyNow = (replyText: string) => {
+        if (!speakLive || speechCancelled || !replyText.trim()) return;
+        setSpeechLoadingMsgId(assistantMsgId);
         void (async () => {
-          const result = await nextItem.promise;
+          const result = await synthesizeGeminiSpeech(replyText, {
+            voice: settingsRef.current.geminiVoice,
+            accent: settingsRef.current.geminiAccent,
+            style: settingsRef.current.geminiStyle,
+            lang: settingsRef.current.speechLang,
+            personality: settingsRef.current.personalityPreset,
+            fast: true,
+            signal: speechQueueAbort.signal,
+          });
           if (speechCancelled) return;
 
-          if (!result.ok || !result.audioDataUrl) {
-            if (result.timedOut) {
-              ttsCooldownUntilRef.current = Date.now() + 45_000;
+          const finishAndRelisten = () => {
+            activeQueueHandle = null;
+            if (voicePlaybackRef.current) {
+              voicePlaybackRef.current = null;
             }
+            setSpeakingMsgId(null);
             setSpeechLoadingMsgId(null);
-            hasStartedAnyAudio = true;
+            if (!speechCancelled && autoListenAfter && voiceChatActiveRef.current) {
+              setListenTrigger((n) => n + 1);
+            }
+          };
+
+          if (!result.ok || !result.audioDataUrl) {
+            setSpeechLoadingMsgId(null);
             setSpeakingMsgId(assistantMsgId);
-            await new Promise<void>((resolve) => {
-              const ok = speakWithBrowserFallback(nextItem.text, {
-                voiceName: settingsRef.current.browserVoiceName,
-                rate: settingsRef.current.speechRate,
-                pitch: settingsRef.current.speechPitch,
-                lang: settingsRef.current.speechLang,
-                onStart: () => setSpeakingMsgId(assistantMsgId),
-                onEnd: () => resolve(),
-                onError: () => resolve(),
-              });
-              if (!ok) resolve();
+            const ok = speakWithBrowserFallback(replyText, {
+              voiceName: settingsRef.current.browserVoiceName,
+              rate: settingsRef.current.speechRate,
+              pitch: settingsRef.current.speechPitch,
+              lang: settingsRef.current.speechLang,
+              onStart: () => setSpeakingMsgId(assistantMsgId),
+              onEnd: finishAndRelisten,
+              onError: finishAndRelisten,
             });
-            speechPlaying = false;
-            pumpSpeechQueue();
+            if (!ok) finishAndRelisten();
             return;
           }
 
           setSpeechLoadingMsgId(null);
-          hasStartedAnyAudio = true;
           setSpeakingMsgId(assistantMsgId);
-          await new Promise<void>((resolve) => {
-            const handle = playCrystalClearVoice(result.audioDataUrl!, {
-              playbackRate: settingsRef.current.speechRate,
-              onEnded: () => resolve(),
-              onError: () => resolve(),
-            });
-            activeQueueHandle = handle;
-            voicePlaybackRef.current = handle;
+          const handle = playCrystalClearVoice(result.audioDataUrl, {
+            playbackRate: settingsRef.current.speechRate,
+            onEnded: finishAndRelisten,
+            onError: finishAndRelisten,
           });
-          activeQueueHandle = null;
-          speechPlaying = false;
-          if (!speechCancelled) {
-            pumpSpeechQueue();
-          }
+          activeQueueHandle = handle;
+          voicePlaybackRef.current = handle;
         })();
-      };
-
-      const enqueueSpeechSentence = (sentence: string) => {
-        if (!speakLive || speechCancelled || !sentence.trim()) return;
-        const promise =
-          Date.now() < ttsCooldownUntilRef.current
-            ? Promise.resolve({ ok: false, timedOut: false } as Awaited<
-                ReturnType<typeof synthesizeGeminiSpeech>
-              >)
-            : synthesizeGeminiSpeech(sentence, {
-                voice: settingsRef.current.geminiVoice,
-                accent: settingsRef.current.geminiAccent,
-                style: settingsRef.current.geminiStyle,
-                lang: settingsRef.current.speechLang,
-                personality: settingsRef.current.personalityPreset,
-                fast: true,
-                signal: speechQueueAbort.signal,
-              });
-        queuedAudio.push({ text: sentence, promise });
-        pumpSpeechQueue();
       };
 
       if (speakLive) {
         speechQueueStopRef.current = () => {
           speechCancelled = true;
-          queuedAudio.length = 0;
           speechQueueAbort.abort();
           activeQueueHandle?.stop();
           activeQueueHandle = null;
@@ -899,13 +847,8 @@ export default function App() {
             receivedAnyOutput = true;
             setStatusMessage(null);
             enqueueChunk(event.text);
-            if (speakLive && !speechCancelled) {
-              speechBuffer += event.text;
-              const { sentences, remainder } = extractSpeakableSentences(speechBuffer, false);
-              speechBuffer = remainder;
-              for (const sentence of sentences) {
-                enqueueSpeechSentence(sentence);
-              }
+            if (speakLive) {
+              fullReplyText += event.text;
             }
           } else if (
             event.type === "slides" &&
@@ -1029,21 +972,9 @@ export default function App() {
         }
 
         networkDone = true;
-        // Flush any remaining spoken text immediately (don't wait for typewriter drain!)
-        if (speakLive && !stoppedByUser && !speechCancelled) {
-          if (speechBuffer.trim()) {
-            const { sentences } = extractSpeakableSentences(speechBuffer, true);
-            speechBuffer = "";
-            for (const sentence of sentences) {
-              enqueueSpeechSentence(sentence);
-            }
-          }
-          speechStreamDone = true;
-          if (!speechPlaying && queuedAudio.length === 0) {
-            finalizeLiveSpeech();
-          } else {
-            pumpSpeechQueue();
-          }
+        // Start speaking immediately the instant streaming completes (no typewriter drain wait)
+        if (speakLive && !stoppedByUser && !speechCancelled && fullReplyText.trim()) {
+          speakFullReplyNow(fullReplyText);
         }
         if (wordQueue.length > 0 && !stoppedByUser) {
           scheduleNextWord();
