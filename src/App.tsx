@@ -543,12 +543,12 @@ export default function App() {
         });
 
         if (!response.ok) {
-          let errMessage = "Unable to reach Najma right now. Please try again.";
+          let errMessage = `Unable to reach Najma right now (HTTP ${response.status}). Please try again.`;
           try {
             const payload = (await response.json()) as { error?: string };
             if (payload?.error) errMessage = payload.error;
           } catch {
-            // Keep default message
+            // Keep default message with HTTP status
           }
           throw new Error(errMessage);
         }
