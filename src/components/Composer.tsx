@@ -107,12 +107,18 @@ interface ComposerProps {
   image: MessageImage | null;
   onImageChange: (image: MessageImage | null) => void;
   onSend: () => void;
-  onVoiceSend: (spokenText: string) => void;
+  onVoiceSend: (spokenText: string, fromVoice?: boolean) => void;
   onStop: () => void;
   isStreaming: boolean;
   speechLang: SpeechLang;
   autoSpeak: boolean;
   onToggleAutoSpeak: () => void;
+  voiceChatActive?: boolean;
+  isSpeaking?: boolean;
+  listenTrigger?: number;
+  onEndVoiceChat?: () => void;
+  onInterruptSpeech?: () => void;
+  onUnlockAudio?: () => void;
   centered?: boolean;
   autoFocus?: boolean;
   season?: Season | null;
@@ -131,6 +137,12 @@ export function Composer({
   speechLang,
   autoSpeak,
   onToggleAutoSpeak,
+  voiceChatActive = false,
+  isSpeaking = false,
+  listenTrigger = 0,
+  onEndVoiceChat,
+  onInterruptSpeech,
+  onUnlockAudio,
   centered = false,
   autoFocus = false,
   season = null,
@@ -141,10 +153,17 @@ export function Composer({
   const createMenuRef = useRef<HTMLDivElement>(null);
   const menuPortalRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const silenceTimerRef = useRef<number | null>(null);
+  const autoListenTimerRef = useRef<number | null>(null);
+  const sentFromSessionRef = useRef(false);
   const finalTranscriptRef = useRef("");
   const interimTranscriptRef = useRef("");
   const onVoiceSendRef = useRef(onVoiceSend);
   onVoiceSendRef.current = onVoiceSend;
+  const isStreamingRef = useRef(isStreaming);
+  isStreamingRef.current = isStreaming;
+  const isSpeakingRef = useRef(isSpeaking);
+  isSpeakingRef.current = isSpeaking;
 
   const [fileError, setFileError] = useState<string | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
@@ -249,8 +268,20 @@ export function Composer({
     }
   }, [autoFocus]);
 
+  const clearSilenceTimer = () => {
+    if (silenceTimerRef.current !== null) {
+      window.clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+  };
+
   useEffect(() => {
     return () => {
+      clearSilenceTimer();
+      if (autoListenTimerRef.current !== null) {
+        window.clearTimeout(autoListenTimerRef.current);
+        autoListenTimerRef.current = null;
+      }
       try {
         recognitionRef.current?.abort();
       } catch {
@@ -261,6 +292,7 @@ export function Composer({
   }, []);
 
   const stopListening = () => {
+    clearSilenceTimer();
     try {
       recognitionRef.current?.stop();
     } catch {
@@ -268,11 +300,8 @@ export function Composer({
     }
   };
 
-  const toggleListening = () => {
-    if (isListening) {
-      stopListening();
-      return;
-    }
+  const startListening = useCallback(() => {
+    if (recognitionRef.current) return;
 
     setVoiceError(null);
     const w = window as unknown as {
@@ -293,7 +322,28 @@ export function Composer({
       recognition.continuous = false;
       finalTranscriptRef.current = "";
       interimTranscriptRef.current = "";
+      sentFromSessionRef.current = false;
       setInterimText("");
+
+      const finalizeAndSend = () => {
+        clearSilenceTimer();
+        if (sentFromSessionRef.current) return;
+        const spoken = `${finalTranscriptRef.current} ${interimTranscriptRef.current}`.trim();
+        if (!spoken) return;
+        sentFromSessionRef.current = true;
+        finalTranscriptRef.current = "";
+        interimTranscriptRef.current = "";
+        setInterimText("");
+        setIsListening(false);
+        const rec = recognitionRef.current;
+        recognitionRef.current = null;
+        try {
+          rec?.stop();
+        } catch {
+          // Ignore
+        }
+        onVoiceSendRef.current(spoken, true);
+      };
 
       recognition.onresult = (event) => {
         let finalChunk = "";
@@ -311,12 +361,22 @@ export function Composer({
           finalTranscriptRef.current = `${finalTranscriptRef.current} ${finalChunk}`.trim();
         }
         interimTranscriptRef.current = interimChunk.trim();
-        setInterimText(
-          `${finalTranscriptRef.current} ${interimTranscriptRef.current}`.trim()
-        );
+        const combined = `${finalTranscriptRef.current} ${interimTranscriptRef.current}`.trim();
+        setInterimText(combined);
+
+        // Faster turn-taking: submit shortly after user finishes speaking
+        clearSilenceTimer();
+        if (combined) {
+          const hasFinal = Boolean(finalChunk.trim());
+          silenceTimerRef.current = window.setTimeout(
+            finalizeAndSend,
+            hasFinal ? 700 : 1250
+          );
+        }
       };
 
       recognition.onerror = (event) => {
+        clearSilenceTimer();
         if (event.error === "not-allowed" || event.error === "service-not-allowed") {
           setVoiceError("Microphone access denied. Please allow mic permission.");
         } else if (event.error !== "aborted" && event.error !== "no-speech") {
@@ -328,14 +388,16 @@ export function Composer({
       };
 
       recognition.onend = () => {
+        clearSilenceTimer();
         setIsListening(false);
         const spoken = `${finalTranscriptRef.current} ${interimTranscriptRef.current}`.trim();
         finalTranscriptRef.current = "";
         interimTranscriptRef.current = "";
         setInterimText("");
         recognitionRef.current = null;
-        if (spoken && !isStreaming) {
-          onVoiceSendRef.current(spoken);
+        if (!sentFromSessionRef.current && spoken && !isStreamingRef.current) {
+          sentFromSessionRef.current = true;
+          onVoiceSendRef.current(spoken, true);
         }
       };
 
@@ -347,7 +409,43 @@ export function Composer({
       setVoiceError("Unable to start microphone right now.");
       setIsListening(false);
     }
+  }, [speechLang]);
+
+  const toggleListening = () => {
+    onUnlockAudio?.();
+    if (isListening) {
+      stopListening();
+      return;
+    }
+    // Barge-in: interrupt Najma immediately if she's speaking or streaming
+    if (isSpeakingRef.current || isStreamingRef.current) {
+      onInterruptSpeech?.();
+      if (isStreamingRef.current) {
+        onStop();
+      }
+    }
+    startListening();
   };
+
+  // Automatically re-open mic after Najma finishes speaking in live Voice Chat mode
+  useEffect(() => {
+    if (!listenTrigger || !voiceChatActive) return;
+    if (autoListenTimerRef.current !== null) {
+      window.clearTimeout(autoListenTimerRef.current);
+    }
+    autoListenTimerRef.current = window.setTimeout(() => {
+      autoListenTimerRef.current = null;
+      if (!recognitionRef.current && !isStreamingRef.current && !isSpeakingRef.current) {
+        startListening();
+      }
+    }, 280);
+    return () => {
+      if (autoListenTimerRef.current !== null) {
+        window.clearTimeout(autoListenTimerRef.current);
+        autoListenTimerRef.current = null;
+      }
+    };
+  }, [listenTrigger, voiceChatActive, startListening]);
 
   const submitMessage = () => {
     if (isStreaming || (value.trim().length === 0 && !image)) return;
@@ -432,24 +530,32 @@ export function Composer({
   return (
     <div className="w-full relative">
       {/* Live Voice Listening & Hands-Free Conversation Bar */}
-      {(isListening || voiceMenuOpen) && (
+      {(isListening || voiceMenuOpen || voiceChatActive) && (
         <div className="mb-2.5 px-3.5 py-2 rounded-2xl border border-[#D4AF37]/50 bg-[#FDFBF7]/95 shadow-[0_8px_22px_-12px_rgba(15,61,104,0.28)] flex flex-wrap items-center justify-between gap-2 animate-najma-enter">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            {isListening ? (
+            {isListening || isSpeaking ? (
               <>
                 <span className="inline-flex items-end gap-[3px] h-4 shrink-0" aria-hidden="true">
-                  <span className="najma-wave-bar w-[3px] h-3 rounded-full bg-[#0B6E4F]" style={{ animationDelay: "0ms" }} />
-                  <span className="najma-wave-bar w-[3px] h-4 rounded-full bg-[#D4AF37]" style={{ animationDelay: "180ms" }} />
-                  <span className="najma-wave-bar w-[3px] h-3.5 rounded-full bg-[#0B6E4F]" style={{ animationDelay: "340ms" }} />
-                  <span className="najma-wave-bar w-[3px] h-4 rounded-full bg-[#D4AF37]" style={{ animationDelay: "520ms" }} />
+                  <span className={`najma-wave-bar w-[3px] h-3 rounded-full ${isSpeaking ? "bg-[#0F3D68]" : "bg-[#0B6E4F]"}`} style={{ animationDelay: "0ms" }} />
+                  <span className="najma-wave-bar w-[3px] h-4 rounded-full bg-[#D4AF37]" style={{ animationDelay: "160ms" }} />
+                  <span className={`najma-wave-bar w-[3px] h-3.5 rounded-full ${isSpeaking ? "bg-[#0F3D68]" : "bg-[#0B6E4F]"}`} style={{ animationDelay: "300ms" }} />
+                  <span className="najma-wave-bar w-[3px] h-4 rounded-full bg-[#D4AF37]" style={{ animationDelay: "460ms" }} />
                 </span>
                 <p className="text-xs font-medium text-[#0F3D68] truncate">
-                  {interimText || `Listening (${LANG_LABEL[speechLang]})… speak naturally`}
+                  {isListening
+                    ? interimText || `Listening (${LANG_LABEL[speechLang]})… speak naturally`
+                    : "Najma is speaking… tap mic to interrupt"}
                 </p>
               </>
+            ) : isStreaming && voiceChatActive ? (
+              <p className="text-xs font-medium text-[#0F3D68]">
+                Thinking &amp; preparing voice…
+              </p>
             ) : (
               <p className="text-xs text-[#4B617A]">
-                Voice Chat ready ({LANG_LABEL[speechLang]})
+                {voiceChatActive
+                  ? `Live Voice Chat active (${LANG_LABEL[speechLang]})`
+                  : `Voice Chat ready (${LANG_LABEL[speechLang]})`}
               </p>
             )}
           </div>
@@ -457,23 +563,40 @@ export function Composer({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={onToggleAutoSpeak}
+              onClick={() => {
+                onUnlockAudio?.();
+                onToggleAutoSpeak();
+              }}
               className={`najma-btn-glow-soft inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer border transition-colors ${
-                autoSpeak
+                autoSpeak || voiceChatActive
                   ? "bg-[#0B6E4F] text-[#FDFBF7] border-[#D4AF37]/60"
                   : "bg-white/80 text-[#0F3D68] border-[#D4AF37]/40 hover:bg-[#FAF4E0]"
               }`}
               title="Automatically speak Najma's replies out loud"
             >
-              {autoSpeak ? (
+              {autoSpeak || voiceChatActive ? (
                 <Headphones className="w-3 h-3 text-[#E8CF72]" />
               ) : (
                 <HeadphoneOff className="w-3 h-3 opacity-70" />
               )}
-              <span>Voice Conversation {autoSpeak ? "On" : "Off"}</span>
+              <span>Voice Chat {autoSpeak || voiceChatActive ? "On" : "Off"}</span>
             </button>
 
-            {!isListening && (
+            {voiceChatActive && onEndVoiceChat && (
+              <button
+                type="button"
+                onClick={() => {
+                  stopListening();
+                  setVoiceMenuOpen(false);
+                  onEndVoiceChat();
+                }}
+                className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-[#C85A32]/12 text-[#8F3A1B] border border-[#C85A32]/30 hover:bg-[#C85A32]/20 cursor-pointer"
+              >
+                End
+              </button>
+            )}
+
+            {!isListening && !voiceChatActive && (
               <button
                 type="button"
                 onClick={() => setVoiceMenuOpen(false)}
@@ -1051,17 +1174,24 @@ export function Composer({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {/* Live Voice Chat Microphone button */}
+            {/* Live Voice Chat Microphone button (supports barge-in while Najma talks) */}
             <button
               type="button"
               onClick={toggleListening}
-              disabled={isStreaming}
-              title={isListening ? "Stop listening & send" : "Voice Chat (speak to Najma)"}
+              title={
+                isListening
+                  ? "Stop listening & send"
+                  : isSpeaking
+                    ? "Interrupt & speak"
+                    : "Voice Chat (speak to Najma)"
+              }
               aria-label={isListening ? "Stop voice input" : "Start voice input"}
-              className={`najma-btn-glow-soft relative w-9 h-9 inline-flex items-center justify-center rounded-xl border cursor-pointer shrink-0 disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF37] ${
+              className={`najma-btn-glow-soft relative w-9 h-9 inline-flex items-center justify-center rounded-xl border cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF37] ${
                 isListening
                   ? "najma-mic-active bg-[#0B6E4F] text-[#FDFBF7] border-[#D4AF37]"
-                  : "border-[#D4AF37]/42 text-[#A6831E] hover:bg-[#FAF4E0]"
+                  : voiceChatActive
+                    ? "bg-[#0F3D68]/10 border-[#0B6E4F]/55 text-[#0B6E4F] hover:bg-[#0B6E4F]/15"
+                    : "border-[#D4AF37]/42 text-[#A6831E] hover:bg-[#FAF4E0]"
               }`}
             >
               <Mic className="w-4 h-4" />

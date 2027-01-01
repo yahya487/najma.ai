@@ -73,6 +73,7 @@ export function stripMarkdownForSpeech(raw: string, maxChars = 1400): string {
   const cleaned = raw
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/`([^`]+)`/g, "$1")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
     .replace(/\[([^\]]+)\]\((?:https?:\/\/|\/)[^)]+\)/g, "$1")
     .replace(/^#{1,6}\s+/gm, "")
     .replace(/^>\s?/gm, "")
@@ -87,6 +88,8 @@ export function stripMarkdownForSpeech(raw: string, maxChars = 1400): string {
     .replace(/\|/g, ", ")
     .replace(/\$\$/g, " ")
     .replace(/\$([^$]+)\$/g, "$1")
+    .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, "")
+    .replace(/\s+([,.!?؟،;:])/g, "$1")
     .replace(/\s+/g, " ")
     .trim();
 
@@ -105,6 +108,239 @@ export function stripMarkdownForSpeech(raw: string, maxChars = 1400): string {
   return sliced.trim();
 }
 
+export function isStartVoiceChatCommand(text: string): boolean {
+  const t = text.trim();
+  if (!t || t.length > 120) return false;
+  return (
+    /\b(start|begin|open|enable|turn on|activate|launch|let'?s do|enter|switch to)\s+(the\s+)?(a\s+)?(live\s+)?(voice\s*(chat|mode|conversation|call)|hands[- ]free(\s*mode)?|speaking\s*mode|audio\s*chat)\b/i.test(t) ||
+    /^(voice\s*chat|voice\s*mode|talk\s*to\s*me|speak\s*to\s*me|start\s*talking|let'?s\s*talk|let'?s\s*chat\s*by\s*voice|hands[- ]free)[.!?\s]*$/i.test(t) ||
+    /\b(commence|active|lance|ouvre|d[ée]marre)\s+(le\s+|la\s+)?(chat\s+vocal|mode\s+vocal|voix|conversation\s+vocale)\b/i.test(t) ||
+    /^(parle[- ]?moi|on\s+parle)[.!?\s]*$/i.test(t) ||
+    /\b(inicia|activa|empieza)\s+(el\s+)?(chat\s+de\s+voz|modo\s+de\s+voz|voz)\b/i.test(t) ||
+    /(شغل|فعل|بدا|ابدأ|افتح|نبدأ|نبدا)\s*(لي\s*)?(الصوت|المحادثة\s*الصوتية|الشات\s*الصوتي|وضع\s*الصوت|الوضع\s*الصوتي|الكلام)/i.test(t) ||
+    /^(كلمني|تحدث\s*معي|هضر\s*معايا|تكلم\s*معايا|hder\s*m3aya|hdar\s*m3aya|dir\s*voice)[.!?\s؟]*$/i.test(t)
+  );
+}
+
+export function isStopVoiceChatCommand(text: string): boolean {
+  const t = text.trim();
+  if (!t || t.length > 100) return false;
+  return (
+    /\b(stop|end|exit|close|disable|turn off|mute|leave|quit)\s+(the\s+)?(live\s+)?(voice\s*(chat|mode|conversation|call)|hands[- ]free(\s*mode)?|speaking|talking|voice)\b/i.test(t) ||
+    /^(stop\s*talking|mute|quiet|silence|be\s*quiet|end\s*voice)[.!?\s]*$/i.test(t) ||
+    /\b(arr[êe]te|coupe|d[ée]sactive|ferme)\s+(le\s+|la\s+)?(chat\s+vocal|mode\s+vocal|voix)\b/i.test(t) ||
+    /(وقف|أوقف|اغلق|أغلق|عطل|اطفئ|طفي)\s*(الصوت|المحادثة\s*الصوتية|الشات\s*الصوتي|وضع\s*الصوت)/i.test(t) ||
+    /^(سكت|اسكت|صافي\s*سكت|باراكا)[.!?\s؟]*$/i.test(t)
+  );
+}
+
+export function extractSpeakableSentences(
+  buffer: string,
+  flushAll = false
+): { sentences: string[]; remainder: string } {
+  const sentences: string[] = [];
+  let working = buffer;
+
+  // Match sentence-ending punctuation followed by whitespace or newline
+  const sentenceEnd = /([.!?؟。！？\n])(?:\s+|$)/;
+  while (working.length > 0) {
+    const match = sentenceEnd.exec(working);
+    if (!match || match.index === undefined) break;
+    const endIdx = match.index + match[1].length;
+    const candidate = working.slice(0, endIdx).trim();
+    // Avoid splitting on tiny abbreviations like "e.g." or "Mr." or "1."
+    const isShort = candidate.length < 18 && !/[!?؟。！？\n]$/.test(candidate);
+    const isAbbrev = /\b(?:mr|mrs|ms|dr|st|vs|etc|e\.g|i\.e|\d)\.$/i.test(candidate);
+    if (isShort || isAbbrev) {
+      const nextSlice = working.slice(endIdx);
+      const nextMatch = sentenceEnd.exec(nextSlice);
+      if (!nextMatch || nextMatch.index === undefined) break;
+      const combinedEnd = endIdx + nextMatch.index + nextMatch[1].length;
+      const combined = working.slice(0, combinedEnd).trim();
+      const cleaned = stripMarkdownForSpeech(combined, 380);
+      if (cleaned) sentences.push(cleaned);
+      working = working.slice(combinedEnd).trimStart();
+      continue;
+    }
+
+    const cleaned = stripMarkdownForSpeech(candidate, 380);
+    if (cleaned) sentences.push(cleaned);
+    working = working.slice(endIdx).trimStart();
+  }
+
+  // If the buffer grew long without punctuation, split cleanly on comma/space
+  if (!flushAll && working.length > 210) {
+    const slice = working.slice(0, 190);
+    const breakAt = Math.max(
+      slice.lastIndexOf(", "),
+      slice.lastIndexOf("، "),
+      slice.lastIndexOf("; "),
+      slice.lastIndexOf(" ")
+    );
+    if (breakAt > 80) {
+      const cleaned = stripMarkdownForSpeech(working.slice(0, breakAt + 1), 380);
+      if (cleaned) sentences.push(cleaned);
+      working = working.slice(breakAt + 1).trimStart();
+    }
+  }
+
+  if (flushAll && working.trim()) {
+    const cleaned = stripMarkdownForSpeech(working, 500);
+    if (cleaned) sentences.push(cleaned);
+    working = "";
+  }
+
+  return { sentences, remainder: working };
+}
+
+let sharedVoiceCtx: AudioContext | null = null;
+
+function getSharedVoiceContext(): AudioContext | null {
+  if (typeof window === "undefined") return null;
+  const Ctx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext })
+      .webkitAudioContext;
+  if (!Ctx) return null;
+  if (!sharedVoiceCtx || sharedVoiceCtx.state === "closed") {
+    sharedVoiceCtx = new Ctx();
+  }
+  return sharedVoiceCtx;
+}
+
+export function unlockVoiceAudio(): void {
+  try {
+    const ctx = getSharedVoiceContext();
+    if (!ctx) return;
+    if (ctx.state === "suspended") {
+      void ctx.resume();
+    }
+    const buf = ctx.createBuffer(1, 1, ctx.sampleRate);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    src.start(0);
+  } catch {
+    // Ignore autoplay unlock errors
+  }
+}
+
+export interface VoicePlaybackHandle {
+  stop: () => void;
+}
+
+export function playCrystalClearVoice(
+  audioDataUrl: string,
+  options: {
+    playbackRate?: number;
+    onEnded?: () => void;
+    onError?: () => void;
+  }
+): VoicePlaybackHandle {
+  const rate = Math.min(1.5, Math.max(0.7, options.playbackRate ?? 1.0));
+  let stopped = false;
+  let activeSource: AudioBufferSourceNode | null = null;
+  let fallbackAudio: HTMLAudioElement | null = null;
+
+  const finish = (cb?: () => void) => {
+    if (stopped) return;
+    stopped = true;
+    cb?.();
+  };
+
+  const playWithHtmlAudio = () => {
+    if (stopped) return;
+    const audio = new Audio(audioDataUrl);
+    audio.playbackRate = rate;
+    (audio as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch = true;
+    fallbackAudio = audio;
+    audio.onended = () => finish(options.onEnded);
+    audio.onerror = () => finish(options.onError);
+    void audio.play().catch(() => finish(options.onError));
+  };
+
+  const ctx = getSharedVoiceContext();
+  if (ctx) {
+    void (async () => {
+      try {
+        if (ctx.state === "suspended") {
+          await ctx.resume();
+        }
+        const res = await fetch(audioDataUrl);
+        const raw = await res.arrayBuffer();
+        if (stopped) return;
+        const decoded = await ctx.decodeAudioData(raw.slice(0));
+        if (stopped) return;
+
+        const source = ctx.createBufferSource();
+        source.buffer = decoded;
+        source.playbackRate.value = rate;
+
+        // Clean studio speech clarity chain: rumble cut + vocal presence + gentle limiter
+        const highPass = ctx.createBiquadFilter();
+        highPass.type = "highpass";
+        highPass.frequency.value = 85;
+        highPass.Q.value = 0.7;
+
+        const presence = ctx.createBiquadFilter();
+        presence.type = "peaking";
+        presence.frequency.value = 3200;
+        presence.Q.value = 0.9;
+        presence.gain.value = 2.6;
+
+        const warmth = ctx.createBiquadFilter();
+        warmth.type = "lowshelf";
+        warmth.frequency.value = 220;
+        warmth.gain.value = 1.1;
+
+        const compressor = ctx.createDynamicsCompressor();
+        compressor.threshold.value = -16;
+        compressor.knee.value = 18;
+        compressor.ratio.value = 3;
+        compressor.attack.value = 0.005;
+        compressor.release.value = 0.14;
+
+        const makeupGain = ctx.createGain();
+        makeupGain.gain.value = 1.12;
+
+        source.connect(highPass);
+        highPass.connect(warmth);
+        warmth.connect(presence);
+        presence.connect(compressor);
+        compressor.connect(makeupGain);
+        makeupGain.connect(ctx.destination);
+
+        activeSource = source;
+        source.onended = () => finish(options.onEnded);
+        source.start(0);
+      } catch {
+        playWithHtmlAudio();
+      }
+    })();
+  } else {
+    playWithHtmlAudio();
+  }
+
+  return {
+    stop: () => {
+      if (stopped) return;
+      stopped = true;
+      try {
+        activeSource?.stop();
+        activeSource?.disconnect();
+      } catch {
+        // Ignore already-stopped source
+      }
+      activeSource = null;
+      if (fallbackAudio) {
+        fallbackAudio.pause();
+        fallbackAudio.src = "";
+        fallbackAudio = null;
+      }
+    },
+  };
+}
+
 export function stopBrowserSpeech(): void {
   if (typeof window !== "undefined" && "speechSynthesis" in window) {
     try {
@@ -121,6 +357,7 @@ export interface GeminiSpeechRequest {
   style?: GeminiSpeechStyle;
   lang?: SpeechLang;
   personality?: PersonalityPreset;
+  fast?: boolean;
   signal?: AbortSignal;
 }
 
@@ -130,6 +367,7 @@ export interface GeminiSpeechResult {
   mimeType?: string;
   voice?: string;
   language?: string;
+  timedOut?: boolean;
   error?: string;
 }
 
@@ -142,6 +380,23 @@ export async function synthesizeGeminiSpeech(
     return { ok: false, error: "Nothing to speak." };
   }
 
+  const timeoutMs = options.fast ? 5800 : 25000;
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onExternalAbort = () => controller.abort();
+  if (options.signal) {
+    if (options.signal.aborted) {
+      return { ok: false, error: "Cancelled" };
+    }
+    options.signal.addEventListener("abort", onExternalAbort, { once: true });
+  }
+
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
   try {
     const res = await fetch("/api/tts", {
       method: "POST",
@@ -153,14 +408,16 @@ export async function synthesizeGeminiSpeech(
         style: options.style || "natural",
         lang: options.lang || "en-US",
         personality: options.personality || "default",
+        fast: Boolean(options.fast),
       }),
-      signal: options.signal,
+      signal: controller.signal,
     });
 
     const data = (await res.json().catch(() => ({}))) as GeminiSpeechResult;
     if (!res.ok || !data.ok || !data.audioDataUrl) {
       return {
         ok: false,
+        timedOut: res.status === 504,
         error: data.error || "Unable to generate Najma voice right now.",
       };
     }
@@ -168,12 +425,18 @@ export async function synthesizeGeminiSpeech(
     return data;
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") {
+      if (timedOut) {
+        return { ok: false, timedOut: true, error: "Najma Voice is busy right now." };
+      }
       return { ok: false, error: "Cancelled" };
     }
     return {
       ok: false,
       error: err instanceof Error ? err.message : "Network error generating speech.",
     };
+  } finally {
+    window.clearTimeout(timer);
+    options.signal?.removeEventListener("abort", onExternalAbort);
   }
 }
 
@@ -266,7 +529,12 @@ export function speakWithBrowserFallback(
       femaleVoices.find(
         (v) =>
           v.lang.startsWith(langPrefix) &&
-          /natural|samantha|aria|google|zira|hazel|catherine|amelie|fatima|laila|salma|yasmine|victoria|karen/i.test(
+          /online.*natural|natural.*online|enhanced|neural/i.test(v.name)
+      ) ||
+      femaleVoices.find(
+        (v) =>
+          v.lang.startsWith(langPrefix) &&
+          /natural|samantha|aria|jenny|sonia|google|zira|hazel|catherine|amelie|denise|fatima|laila|salma|yasmine|victoria|karen|siri/i.test(
             v.name
           )
       ) ||

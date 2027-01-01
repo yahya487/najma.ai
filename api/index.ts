@@ -647,10 +647,12 @@ function cleanTextForSpeech(text: string): string {
     .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/^#{1,6}\s+/gm, "")
-    .replace(/[*_~>#]+/g, " ")
+    .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, "")
+    .replace(/[*_~>#|]+/g, " ")
+    .replace(/\s+([,.!?؟،;:])/g, "$1")
     .replace(/\s+/g, " ")
     .trim()
-    .slice(0, 900);
+    .slice(0, 1200);
 }
 
 interface IncomingImage {
@@ -1051,8 +1053,10 @@ app.use(express.json({ limit: "18mb" }));
       style?: unknown;
       lang?: unknown;
       personality?: unknown;
+      fast?: unknown;
     };
 
+    const fastMode = Boolean(body.fast);
     const rawText = typeof body.text === "string" ? body.text : "";
     const genText = cleanTextForSpeech(rawText);
     if (!genText) {
@@ -1117,6 +1121,7 @@ app.use(express.json({ limit: "18mb" }));
       );
     const stylePrompt = [
       baseStyle,
+      "crystal-clear studio voice clarity, crisp articulation, clean consonants, natural lively pacing, zero mumbling or dead air",
       accentHint,
       genZDetected
         ? "casual, effortless, upbeat young Gen Z conversational delivery with natural rhythm"
@@ -1134,10 +1139,13 @@ app.use(express.json({ limit: "18mb" }));
       speechConfigEntry.language = targetLang;
     }
 
+    const maxAttempts = fastMode ? 1 : 3;
+    const attemptTimeoutMs = fastMode ? 5500 : 20000;
     let lastErr: unknown = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
       try {
-        const interaction = await audioAi.interactions.create({
+        const ttsPromise = audioAi.interactions.create({
           model: "gemini-3.8-flash-lite-tts",
           input: [
             {
@@ -1158,10 +1166,20 @@ app.use(express.json({ limit: "18mb" }));
           store: false,
         });
 
+        const interaction = await Promise.race([
+          ttsPromise,
+          new Promise<never>((_, reject) => {
+            timeoutHandle = setTimeout(() => {
+              reject(new Error("TTS_TIMEOUT"));
+            }, attemptTimeoutMs);
+          }),
+        ]);
+        if (timeoutHandle) clearTimeout(timeoutHandle);
+
         const audio = interaction.output_audio;
         if (!audio?.data) {
           lastErr = new Error("Empty voice audio returned");
-          if (attempt < 2) {
+          if (attempt < maxAttempts - 1) {
             await new Promise((r) => setTimeout(r, 900 * (attempt + 1)));
             continue;
           }
@@ -1182,8 +1200,19 @@ app.use(express.json({ limit: "18mb" }));
         });
         return;
       } catch (err) {
+        if (timeoutHandle) clearTimeout(timeoutHandle);
         lastErr = err;
         const msg = err instanceof Error ? err.message.toUpperCase() : "";
+        if (msg === "TTS_TIMEOUT") {
+          if (attempt < maxAttempts - 1) {
+            continue;
+          }
+          res.status(504).json({
+            ok: false,
+            error: "Najma Voice is busy right now.",
+          });
+          return;
+        }
         const status =
           typeof err === "object" &&
           err !== null &&
@@ -1200,7 +1229,7 @@ app.use(express.json({ limit: "18mb" }));
           msg.includes("RESOURCE_EXHAUSTED") ||
           msg.includes("UNAVAILABLE") ||
           msg.includes("DEADLINE");
-        if (isTransient && attempt < 2) {
+        if (isTransient && attempt < maxAttempts - 1) {
           await new Promise((r) => setTimeout(r, 1100 * (attempt + 1)));
           continue;
         }
@@ -1409,8 +1438,11 @@ app.use(express.json({ limit: "18mb" }));
           imageStyle?: unknown;
           geminiAccent?: unknown;
           geminiStyle?: unknown;
+          voiceChatMode?: unknown;
         };
       })?.settings;
+
+      const voiceChatMode = Boolean(clientSettings?.voiceChatMode);
 
       const userName =
         typeof clientSettings?.userName === "string"
@@ -1519,6 +1551,11 @@ app.use(express.json({ limit: "18mb" }));
       }
       if (imageStyle !== "photo") {
         extraRules.push(`For generated visual prompts (slides, PDFs, videos), prefer a polished ${imageStyle} aesthetic.`);
+      }
+      if (voiceChatMode) {
+        extraRules.push(
+          "LIVE VOICE CHAT MODE (ACTIVE): The user is talking with you out loud right now. Start answering immediately in 1 to 3 crisp, natural, spoken sentences — warm, clear, fast, and conversational. Avoid markdown tables, bullet dumps, long lists, or emojis so your spoken voice sounds natural and effortless. If the user just asked to start voice chat, greet them warmly right away and ask what they'd like to talk about."
+        );
       }
       if (customInstructions) {
         extraRules.push(`User Custom Instructions (follow carefully):\n${customInstructions}`);

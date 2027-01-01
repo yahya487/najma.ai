@@ -47,9 +47,15 @@ import {
   saveVoiceClone,
 } from "./lib/storage";
 import {
+  extractSpeakableSentences,
+  isStartVoiceChatCommand,
+  isStopVoiceChatCommand,
+  playCrystalClearVoice,
   speakWithBrowserFallback,
   stopBrowserSpeech,
   synthesizeGeminiSpeech,
+  unlockVoiceAudio,
+  type VoicePlaybackHandle,
 } from "./lib/voice";
 import { ambientMusic, birthdayMusic } from "./lib/ambientMusic";
 import { resolveSeason } from "./lib/season";
@@ -120,6 +126,8 @@ export default function App() {
   const [musicPlaying, setMusicPlaying] = useState(false);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [speechLoadingMsgId, setSpeechLoadingMsgId] = useState<string | null>(null);
+  const [voiceChatActive, setVoiceChatActive] = useState(false);
+  const [listenTrigger, setListenTrigger] = useState(0);
   const [speechNotice, setSpeechNotice] = useState<{
     msgId: string;
     text: string;
@@ -127,6 +135,8 @@ export default function App() {
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const voiceChatActiveRef = useRef(voiceChatActive);
+  voiceChatActiveRef.current = voiceChatActive;
   const speakMessageRef = useRef<((msg: ChatMessage) => Promise<void>) | null>(null);
 
   const activeEvent = useMemo(() => {
@@ -271,7 +281,10 @@ export default function App() {
   const abortRef = useRef<AbortController | null>(null);
   const revealTimerRef = useRef<number | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const voicePlaybackRef = useRef<VoicePlaybackHandle | null>(null);
+  const speechQueueStopRef = useRef<(() => void) | null>(null);
   const speechAbortRef = useRef<AbortController | null>(null);
+  const ttsCooldownUntilRef = useRef<number>(0);
   const scrollRef = useRef<HTMLDivElement>(null);
   const shouldStickToBottomRef = useRef(true);
 
@@ -294,8 +307,14 @@ export default function App() {
   }, []);
 
   const handleStopSpeech = useCallback(() => {
+    speechQueueStopRef.current?.();
+    speechQueueStopRef.current = null;
     speechAbortRef.current?.abort();
     speechAbortRef.current = null;
+    if (voicePlaybackRef.current) {
+      voicePlaybackRef.current.stop();
+      voicePlaybackRef.current = null;
+    }
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.src = "";
@@ -388,8 +407,25 @@ export default function App() {
   }, [stopRevealTimer]);
 
   const streamAssistantReply = useCallback(
-    async (convId: string, historyForApi: ChatMessage[]) => {
+    async (
+      convId: string,
+      historyForApi: ChatMessage[],
+      options?: { speakLive?: boolean; autoListenAfter?: boolean }
+    ) => {
       stopRevealTimer();
+      const speakLive = Boolean(
+        options?.speakLive ||
+          settingsRef.current.autoSpeak ||
+          voiceChatActiveRef.current
+      );
+      const autoListenAfter = Boolean(
+        options?.autoListenAfter || voiceChatActiveRef.current
+      );
+
+      if (speakLive) {
+        handleStopSpeech();
+      }
+
       const assistantMsgId = createId();
       const assistantPlaceholder: ChatMessage = {
         id: assistantMsgId,
@@ -419,7 +455,128 @@ export default function App() {
       const controller = new AbortController();
       abortRef.current = controller;
 
-      // Word-by-word reveal buffer for smooth Claude-like streaming cadence
+      // Instant sentence-by-sentence streaming TTS queue for low-latency live voice chat
+      let speechBuffer = "";
+      let speechCancelled = false;
+      let speechStreamDone = false;
+      let speechPlaying = false;
+      let hasStartedAnyAudio = false;
+      let activeQueueHandle: VoicePlaybackHandle | null = null;
+      const speechQueueAbort = new AbortController();
+      const queuedAudio: Array<{
+        text: string;
+        promise: Promise<Awaited<ReturnType<typeof synthesizeGeminiSpeech>>>;
+      }> = [];
+
+      const finalizeLiveSpeech = () => {
+        speechPlaying = false;
+        activeQueueHandle = null;
+        if (voicePlaybackRef.current) {
+          voicePlaybackRef.current = null;
+        }
+        setSpeakingMsgId(null);
+        setSpeechLoadingMsgId(null);
+        if (!speechCancelled && autoListenAfter && voiceChatActiveRef.current) {
+          setListenTrigger((n) => n + 1);
+        }
+      };
+
+      const pumpSpeechQueue = () => {
+        if (speechCancelled || speechPlaying) return;
+        const nextItem = queuedAudio.shift();
+        if (!nextItem) {
+          if (speechStreamDone && !hasStartedAnyAudio) {
+            finalizeLiveSpeech();
+          } else if (speechStreamDone) {
+            finalizeLiveSpeech();
+          }
+          return;
+        }
+
+        speechPlaying = true;
+        if (!hasStartedAnyAudio) {
+          setSpeechLoadingMsgId(assistantMsgId);
+        }
+
+        void (async () => {
+          const result = await nextItem.promise;
+          if (speechCancelled) return;
+
+          if (!result.ok || !result.audioDataUrl) {
+            if (result.timedOut) {
+              ttsCooldownUntilRef.current = Date.now() + 45_000;
+            }
+            setSpeechLoadingMsgId(null);
+            hasStartedAnyAudio = true;
+            setSpeakingMsgId(assistantMsgId);
+            await new Promise<void>((resolve) => {
+              const ok = speakWithBrowserFallback(nextItem.text, {
+                voiceName: settingsRef.current.browserVoiceName,
+                rate: settingsRef.current.speechRate,
+                pitch: settingsRef.current.speechPitch,
+                lang: settingsRef.current.speechLang,
+                onStart: () => setSpeakingMsgId(assistantMsgId),
+                onEnd: () => resolve(),
+                onError: () => resolve(),
+              });
+              if (!ok) resolve();
+            });
+            speechPlaying = false;
+            pumpSpeechQueue();
+            return;
+          }
+
+          setSpeechLoadingMsgId(null);
+          hasStartedAnyAudio = true;
+          setSpeakingMsgId(assistantMsgId);
+          await new Promise<void>((resolve) => {
+            const handle = playCrystalClearVoice(result.audioDataUrl!, {
+              playbackRate: settingsRef.current.speechRate,
+              onEnded: () => resolve(),
+              onError: () => resolve(),
+            });
+            activeQueueHandle = handle;
+            voicePlaybackRef.current = handle;
+          });
+          activeQueueHandle = null;
+          speechPlaying = false;
+          if (!speechCancelled) {
+            pumpSpeechQueue();
+          }
+        })();
+      };
+
+      const enqueueSpeechSentence = (sentence: string) => {
+        if (!speakLive || speechCancelled || !sentence.trim()) return;
+        const promise =
+          Date.now() < ttsCooldownUntilRef.current
+            ? Promise.resolve({ ok: false, timedOut: false } as Awaited<
+                ReturnType<typeof synthesizeGeminiSpeech>
+              >)
+            : synthesizeGeminiSpeech(sentence, {
+                voice: settingsRef.current.geminiVoice,
+                accent: settingsRef.current.geminiAccent,
+                style: settingsRef.current.geminiStyle,
+                lang: settingsRef.current.speechLang,
+                personality: settingsRef.current.personalityPreset,
+                fast: true,
+                signal: speechQueueAbort.signal,
+              });
+        queuedAudio.push({ text: sentence, promise });
+        pumpSpeechQueue();
+      };
+
+      if (speakLive) {
+        speechQueueStopRef.current = () => {
+          speechCancelled = true;
+          queuedAudio.length = 0;
+          speechQueueAbort.abort();
+          activeQueueHandle?.stop();
+          activeQueueHandle = null;
+        };
+      }
+
+      // Word-by-word reveal buffer for smooth streaming cadence
       const wordQueue: string[] = [];
       let revealedText = "";
       let networkDone = false;
@@ -534,6 +691,7 @@ export default function App() {
             imageStyle: settingsRef.current.imageStyle,
             geminiAccent: settingsRef.current.geminiAccent,
             geminiStyle: settingsRef.current.geminiStyle,
+            voiceChatMode: speakLive,
           },
         });
 
@@ -741,6 +899,14 @@ export default function App() {
             receivedAnyOutput = true;
             setStatusMessage(null);
             enqueueChunk(event.text);
+            if (speakLive && !speechCancelled) {
+              speechBuffer += event.text;
+              const { sentences, remainder } = extractSpeakableSentences(speechBuffer, false);
+              speechBuffer = remainder;
+              for (const sentence of sentences) {
+                enqueueSpeechSentence(sentence);
+              }
+            }
           } else if (
             event.type === "slides" &&
             Array.isArray(event.slides) &&
@@ -863,6 +1029,22 @@ export default function App() {
         }
 
         networkDone = true;
+        // Flush any remaining spoken text immediately (don't wait for typewriter drain!)
+        if (speakLive && !stoppedByUser && !speechCancelled) {
+          if (speechBuffer.trim()) {
+            const { sentences } = extractSpeakableSentences(speechBuffer, true);
+            speechBuffer = "";
+            for (const sentence of sentences) {
+              enqueueSpeechSentence(sentence);
+            }
+          }
+          speechStreamDone = true;
+          if (!speechPlaying && queuedAudio.length === 0) {
+            finalizeLiveSpeech();
+          } else {
+            pumpSpeechQueue();
+          }
+        }
         if (wordQueue.length > 0 && !stoppedByUser) {
           scheduleNextWord();
           await drainDone;
@@ -870,22 +1052,15 @@ export default function App() {
         if (receivedSlides) {
           setStatusMessage(null);
         }
-        // Hands-Free Voice Conversation Mode: auto-speak completed reply
-        if (
-          settingsRef.current.autoSpeak &&
-          !stoppedByUser &&
-          revealedText.trim().length > 0
-        ) {
-          void speakMessageRef.current?.({
-            id: assistantMsgId,
-            role: "assistant",
-            text: revealedText,
-            createdAt: Date.now(),
-          });
-        }
       } catch (err) {
         stoppedByUser = true;
         stopRevealTimer();
+        if (speakLive) {
+          speechQueueStopRef.current?.();
+          speechQueueStopRef.current = null;
+          setSpeakingMsgId(null);
+          setSpeechLoadingMsgId(null);
+        }
         if (err instanceof DOMException && err.name === "AbortError") {
           setConversations((prev) =>
             prev.map((c) => {
@@ -937,14 +1112,37 @@ export default function App() {
         finishStreaming();
       }
     },
-    [stopRevealTimer]
+    [handleStopSpeech, stopRevealTimer]
   );
 
   const sendMessage = useCallback(
-    async (overrideText?: string) => {
+    async (overrideText?: string, fromVoice = false) => {
       const textToSend = (overrideText ?? draft).trim();
       const imageToSend = overrideText !== undefined ? null : pendingImage;
-      if ((!textToSend && !imageToSend) || isStreaming) return;
+      if ((!textToSend && !imageToSend) || (isStreaming && !fromVoice)) return;
+
+      const wantsStopVoice = isStopVoiceChatCommand(textToSend);
+      const wantsStartVoice = isStartVoiceChatCommand(textToSend);
+
+      if (wantsStartVoice || fromVoice) {
+        unlockVoiceAudio();
+      }
+
+      if (wantsStopVoice) {
+        handleStopSpeech();
+        setVoiceChatActive(false);
+        voiceChatActiveRef.current = false;
+        handleUpdateSettings({ autoSpeak: false });
+      } else if (wantsStartVoice) {
+        setVoiceChatActive(true);
+        voiceChatActiveRef.current = true;
+        if (!settingsRef.current.autoSpeak) {
+          handleUpdateSettings({ autoSpeak: true });
+        }
+      } else if (fromVoice && !voiceChatActiveRef.current) {
+        setVoiceChatActive(true);
+        voiceChatActiveRef.current = true;
+      }
 
       const userMessage: ChatMessage = {
         id: createId(),
@@ -996,12 +1194,40 @@ export default function App() {
         setPendingImage(null);
       }
 
-      await streamAssistantReply(targetConvId, nextHistory);
+      if (wantsStopVoice) {
+        const byeMsg: ChatMessage = {
+          id: createId(),
+          role: "assistant",
+          text: "Voice chat ended. Tap the mic anytime you want to talk again.",
+          createdAt: Date.now(),
+        };
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === targetConvId
+              ? { ...c, messages: [...c.messages, byeMsg], updatedAt: Date.now() }
+              : c
+          )
+        );
+        return;
+      }
+
+      const shouldSpeakLive =
+        wantsStartVoice ||
+        fromVoice ||
+        voiceChatActiveRef.current ||
+        settingsRef.current.autoSpeak;
+
+      await streamAssistantReply(targetConvId, nextHistory, {
+        speakLive: shouldSpeakLive,
+        autoListenAfter: wantsStartVoice || fromVoice || voiceChatActiveRef.current,
+      });
     },
     [
       activeConversation,
       activeId,
       draft,
+      handleStopSpeech,
+      handleUpdateSettings,
       isStreaming,
       pendingImage,
       streamAssistantReply,
@@ -1106,23 +1332,19 @@ export default function App() {
       }
 
       setSpeechLoadingMsgId(null);
-      const audio = new Audio(result.audioDataUrl);
-      audio.playbackRate = Math.min(1.5, Math.max(0.7, settingsRef.current.speechRate));
-      audioRef.current = audio;
       setSpeakingMsgId(msg.id);
-      audio.onended = () => {
-        if (audioRef.current === audio) audioRef.current = null;
-        setSpeakingMsgId(null);
-      };
-      audio.onerror = () => {
-        if (audioRef.current === audio) audioRef.current = null;
-        startBrowserVoice("Could not play Najma audio — using browser voice.");
-      };
-      try {
-        await audio.play();
-      } catch {
-        startBrowserVoice("Browser blocked audio playback — tap Speak again.");
-      }
+      const handle = playCrystalClearVoice(result.audioDataUrl, {
+        playbackRate: settingsRef.current.speechRate,
+        onEnded: () => {
+          if (voicePlaybackRef.current === handle) voicePlaybackRef.current = null;
+          setSpeakingMsgId(null);
+        },
+        onError: () => {
+          if (voicePlaybackRef.current === handle) voicePlaybackRef.current = null;
+          startBrowserVoice("Could not play Najma audio — using browser voice.");
+        },
+      });
+      voicePlaybackRef.current = handle;
     },
     [handleStopSpeech, speakingMsgId, speechLoadingMsgId]
   );
@@ -1363,14 +1585,28 @@ export default function App() {
                   image={pendingImage}
                   onImageChange={setPendingImage}
                   onSend={() => void sendMessage()}
-                  onVoiceSend={(spoken) => void sendMessage(spoken)}
+                  onVoiceSend={(spoken, fromVoice) => void sendMessage(spoken, fromVoice)}
                   onStop={handleStop}
                   isStreaming={isStreaming}
                   speechLang={settings.speechLang}
                   autoSpeak={settings.autoSpeak}
-                  onToggleAutoSpeak={() =>
-                    handleUpdateSettings({ autoSpeak: !settings.autoSpeak })
-                  }
+                  onToggleAutoSpeak={() => {
+                    const next = !settings.autoSpeak;
+                    handleUpdateSettings({ autoSpeak: next });
+                    setVoiceChatActive(next);
+                    voiceChatActiveRef.current = next;
+                  }}
+                  voiceChatActive={voiceChatActive}
+                  isSpeaking={Boolean(speakingMsgId)}
+                  listenTrigger={listenTrigger}
+                  onEndVoiceChat={() => {
+                    handleStopSpeech();
+                    setVoiceChatActive(false);
+                    voiceChatActiveRef.current = false;
+                    handleUpdateSettings({ autoSpeak: false });
+                  }}
+                  onInterruptSpeech={handleStopSpeech}
+                  onUnlockAudio={unlockVoiceAudio}
                   centered
                   autoFocus
                   season={activeSeason}
@@ -1632,14 +1868,28 @@ export default function App() {
                   image={pendingImage}
                   onImageChange={setPendingImage}
                   onSend={() => void sendMessage()}
-                  onVoiceSend={(spoken) => void sendMessage(spoken)}
+                  onVoiceSend={(spoken, fromVoice) => void sendMessage(spoken, fromVoice)}
                   onStop={handleStop}
                   isStreaming={isStreaming}
                   speechLang={settings.speechLang}
                   autoSpeak={settings.autoSpeak}
-                  onToggleAutoSpeak={() =>
-                    handleUpdateSettings({ autoSpeak: !settings.autoSpeak })
-                  }
+                  onToggleAutoSpeak={() => {
+                    const next = !settings.autoSpeak;
+                    handleUpdateSettings({ autoSpeak: next });
+                    setVoiceChatActive(next);
+                    voiceChatActiveRef.current = next;
+                  }}
+                  voiceChatActive={voiceChatActive}
+                  isSpeaking={Boolean(speakingMsgId)}
+                  listenTrigger={listenTrigger}
+                  onEndVoiceChat={() => {
+                    handleStopSpeech();
+                    setVoiceChatActive(false);
+                    voiceChatActiveRef.current = false;
+                    handleUpdateSettings({ autoSpeak: false });
+                  }}
+                  onInterruptSpeech={handleStopSpeech}
+                  onUnlockAudio={unlockVoiceAudio}
                   season={activeSeason}
                   event={activeEvent?.id ?? null}
                 />
