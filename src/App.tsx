@@ -510,48 +510,92 @@ export default function App() {
       };
 
       try {
-        const response = await fetch("/api/chat", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          signal: controller.signal,
-          body: JSON.stringify({
-            messages: historyForApi
-              .filter((m) => !m.isError)
-              .map((m) => ({
-                role: m.role,
-                text: m.text,
-                ...(m.image
-                  ? {
-                      image: {
-                        mimeType: m.image.mimeType,
-                        data: m.image.data,
-                      },
-                    }
-                  : {}),
-              })),
-            settings: {
-              userName: settingsRef.current.userName,
-              customInstructions: settingsRef.current.customInstructions,
-              personalityPreset: settingsRef.current.personalityPreset,
-              responseStyle: settingsRef.current.responseStyle,
-              deepThinking: false,
-              imageStyle: settingsRef.current.imageStyle,
-              geminiAccent: settingsRef.current.geminiAccent,
-              geminiStyle: settingsRef.current.geminiStyle,
-            },
-          }),
+        const requestBody = JSON.stringify({
+          messages: historyForApi
+            .filter((m) => !m.isError)
+            .map((m) => ({
+              role: m.role,
+              text: m.text,
+              ...(m.image
+                ? {
+                    image: {
+                      mimeType: m.image.mimeType,
+                      data: m.image.data,
+                    },
+                  }
+                : {}),
+            })),
+          settings: {
+            userName: settingsRef.current.userName,
+            customInstructions: settingsRef.current.customInstructions,
+            personalityPreset: settingsRef.current.personalityPreset,
+            responseStyle: settingsRef.current.responseStyle,
+            deepThinking: false,
+            imageStyle: settingsRef.current.imageStyle,
+            geminiAccent: settingsRef.current.geminiAccent,
+            geminiStyle: settingsRef.current.geminiStyle,
+          },
         });
 
-        if (!response.ok) {
-          let errMessage = `Unable to reach Najma right now (HTTP ${response.status}). Please try again.`;
+        let response: Response | null = null;
+        let lastErrMessage = "";
+        for (let attempt = 0; attempt < 3; attempt++) {
+          response = await fetch("/api/chat", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
+            body: requestBody,
+          });
+
+          if (response.ok) {
+            break;
+          }
+
+          let parsedError: string | undefined;
           try {
             const payload = (await response.json()) as { error?: string };
-            if (payload?.error) errMessage = payload.error;
+            if (payload?.error) parsedError = payload.error;
           } catch {
-            // Keep default message with HTTP status
+            // Non-JSON proxy/gateway response (e.g. cold start or server restart)
           }
-          throw new Error(errMessage);
+
+          lastErrMessage =
+            parsedError ||
+            `Unable to reach Najma right now (HTTP ${response.status}). Please try again.`;
+
+          const isTransientGateway =
+            !parsedError &&
+            (response.status === 502 ||
+              response.status === 503 ||
+              response.status === 504);
+
+          if (isTransientGateway && attempt < 2) {
+            setStatusMessage("Reconnecting to Najma…");
+            await new Promise<void>((resolve, reject) => {
+              const timer = window.setTimeout(resolve, 1200 * (attempt + 1));
+              const onAbort = () => {
+                window.clearTimeout(timer);
+                reject(new DOMException("Aborted", "AbortError"));
+              };
+              if (controller.signal.aborted) {
+                onAbort();
+                return;
+              }
+              controller.signal.addEventListener("abort", onAbort, { once: true });
+            });
+            setStatusMessage(null);
+            continue;
+          }
+
+          throw new Error(lastErrMessage);
         }
+
+        if (!response || !response.ok) {
+          throw new Error(
+            lastErrMessage || "Unable to reach Najma right now. Please try again."
+          );
+        }
+        setStatusMessage(null);
 
         if (!response.body) {
           throw new Error("The server returned an empty stream.");
@@ -868,7 +912,10 @@ export default function App() {
           err instanceof Error
             ? err.message
             : "Something went wrong while generating a reply.";
-        setErrorBanner(msg);
+        const showBanner = revealedText.trim().length > 0;
+        if (showBanner) {
+          setErrorBanner(msg);
+        }
         setConversations((prev) =>
           prev.map((c) => {
             if (c.id !== convId) return c;

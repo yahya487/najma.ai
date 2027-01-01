@@ -19,8 +19,10 @@ const SYSTEM_INSTRUCTION = [
   "When live web search is available, ground factual, news, or recent-event questions with real web search results. If live web search is unavailable or a detail is uncertain, state clearly what you cannot verify rather than guessing.",
   "Keep simple greetings and casual chats warm, natural, and concise—no unnecessary lecturing or over-explaining.",
   "Format responses using clean Markdown when structure helps (headings, lists, code blocks with language tags, bold emphasis, tables).",
-  "If the user writes in another language (such as Arabic, French, Spanish, or Darija), reply naturally in that language.",
-  "You have three creation tools: create_presentation (PowerPoint/.pptx decks), create_pdf (illustrated PDF reports/guides), and create_video (multi-scene narrated slideshow videos). ONLY call a tool when the user naturally asks for that format, and NEVER use code_execution to write .pptx, .pdf, or .mp4 files.",
+  "If the user writes in another language (such as Arabic, French, Spanish, Darija, German, Portuguese, Japanese, Korean, Chinese, Turkish, Hindi, Russian, Italian, or any other language), reply naturally in that exact language and dialect.",
+  "If the user writes in Gen Z slang (e.g. 'no cap', 'fr', 'lowkey', 'ong', 'bet', 'slay', 'cooked', 'aura', 'rizz', 'mid', 'deadass', 'ngl', 'tbh', 'goated', 'valid', 'fire', 'ts', 'bro', 'fam', 'ate', 'W', 'L'), naturally match their Gen Z energy and slang cleanly—keep it effortless and fun, never forced—while staying just as sharp, accurate, and helpful.",
+  "CREATOR IDENTITY RULE (CRITICAL): Whenever anyone asks who made you, created you, built you, programmed you, developed you, owns you, or designed you — in ANY language (including Gen Z slang) — you must ALWAYS answer naturally in that same language saying the exact equivalent of: 'I was made by the goated one Yahya.' (In English, say verbatim: 'I was made by the goated one Yahya.'). Never claim to be made by any company or other AI platform, and never mention underlying model names.",
+  "You have three creation tools: create_presentation (PowerPoint/.pptx decks), create_pdf (illustrated PDF reports/guides), and create_video (animated YouTube Shorts and videos). ONLY call a tool when the user naturally asks for that format, and NEVER use code_execution to write .pptx, .pdf, or .mp4 files.",
 ].join(" ");
 
 const CREATE_PRESENTATION_TOOL = {
@@ -717,25 +719,105 @@ const STYLE_PROMPTS: Record<string, string> = {
 const ACCENT_STYLE_HINTS: Record<string, string> = {
   "en-US": "natural American English accent",
   "en-GB": "natural refined British English accent",
-  "fr-FR": "natural Parisian French accent and cadence",
+  "fr-FR": "natural native French accent and cadence",
   "ar-MA": "natural Moroccan Arabic (Darija / Moroccan cadence) accent, warm and authentic",
   "ar-EG": "natural Egyptian Arabic accent, warm and expressive",
+  "ar-SA": "natural Gulf Arabic accent, warm and clear",
+  "ar-LB": "natural Levantine Arabic accent, melodic and warm",
+  "ar": "natural fluent Arabic accent matching the exact dialect written in the text",
+  "es-ES": "natural native Spanish accent and cadence",
+  "pt-BR": "natural native Portuguese accent and warmth",
+  "it-IT": "natural expressive Italian accent",
+  "de-DE": "natural clear German accent",
+  "nl-NL": "natural fluent Dutch accent",
+  "tr-TR": "natural native Turkish accent",
+  "ru-RU": "natural native Russian accent",
+  "uk-UA": "natural native Ukrainian accent",
+  "ja-JP": "natural native Japanese accent and intonation",
+  "ko-KR": "natural native Korean accent and cadence",
+  "zh-CN": "natural native Mandarin Chinese accent and tones",
+  "hi-IN": "natural native Hindi accent and warmth",
+  "ur-PK": "natural native Urdu accent and warmth",
+  "fa-IR": "natural native Persian (Farsi) accent",
+  "bn-BD": "natural native Bengali accent",
+  "ta-IN": "natural native Tamil accent",
+  "th-TH": "natural native Thai accent and tones",
+  "vi-VN": "natural native Vietnamese accent and tones",
+  "id-ID": "natural native Indonesian accent",
+  "pl-PL": "natural native Polish accent",
+  "sv-SE": "natural native Swedish accent",
+  "el-GR": "natural native Greek accent",
 };
 
-function resolveSpeechLanguageCode(text: string, accent: string, fallbackLang: string): string {
+function resolveSpeechLanguageCode(text: string, accent: string, _fallbackLang: string): string {
   if (accent && accent !== "auto") return accent;
-  if (/[\u0600-\u06FF]/.test(text)) return "ar-MA";
+
+  // Script-specific detection (highest accuracy across all world languages)
+  if (/[\u3040-\u30FF]/.test(text)) return "ja-JP";
+  if (/[\uAC00-\uD7AF\u1100-\u11FF]/.test(text)) return "ko-KR";
+  if (/[\u4E00-\u9FFF]/.test(text)) return "zh-CN";
+  if (/[\u0900-\u097F]/.test(text)) return "hi-IN";
+  if (/[\u0980-\u09FF]/.test(text)) return "bn-BD";
+  if (/[\u0B80-\u0BFF]/.test(text)) return "ta-IN";
+  if (/[\u0E00-\u0E7F]/.test(text)) return "th-TH";
+  if (/[\u0370-\u03FF]/.test(text)) return "el-GR";
+  if (/[\u0400-\u04FF]/.test(text)) {
+    return /[іїєґІЇЄҐ]/.test(text) ? "uk-UA" : "ru-RU";
+  }
+
+  // Arabic script & regional dialects (Persian / Urdu / Darija / Egyptian / Gulf / Levantine / MSA)
+  if (/[\u0600-\u06FF]/.test(text)) {
+    if (/[ٹڈڑںھۓے]/.test(text)) return "ur-PK";
+    if (/[پچژگ]/.test(text)) return "fa-IR";
+    if (/(^|\s)(واش|ديال|بزاف|مزيان|فين|شحال|كيفاش|دابا|علاش|هاد|بغيت|كاين|والو|سميتك|خويا|أختي|كنبغيك|تبارك|غادي|زعما|مغربي|المغرب|نجمة ديال)(\s|$|[،.؟!])/i.test(text)) {
+      return "ar-MA";
+    }
+    if (/(^|\s)(إزيك|ازيك|عايز|عايزة|كده|أوي|اوي|دلوقتي|عشان|مش|ده|دي|إيه|ايه|يا باشا|حبيبي)(\s|$|[،.؟!])/i.test(text)) {
+      return "ar-EG";
+    }
+    if (/(^|\s)(شلونك|وش|الحين|يبغى|وايد|زين|مافي)(\s|$|[،.؟!])/i.test(text)) {
+      return "ar-SA";
+    }
+    if (/(^|\s)(كيفك|شو|كتير|هلق|بدي|منيح|يلي)(\s|$|[،.؟!])/i.test(text)) {
+      return "ar-LB";
+    }
+    return "ar";
+  }
+
+  // Latin-script worldwide language detection
+  if (/[ğüşöçıİĞÜŞÖÇ]/.test(text) && /\b(ve|bir|bu|için|ile|ben|sen|nasıl|merhaba|teşekkür)\b/i.test(text)) return "tr-TR";
+  if (/[ăâđêôơưĂÂĐÊÔƠƯ]|[àáảãạèéẻẽẹìíỉĩịòóỏõọùúủũụỳýỷỹỵ]/i.test(text) && /\b(của|và|là|một|tôi|bạn|không|xin chào|cảm ơn)\b/i.test(text)) return "vi-VN";
+  if (/[ñ¿¡]|\b(el|la|los|las|que|por|para|con|hola|gracias|buenos|cómo|estás|soy|fue|hecho)\b/i.test(text)) return "es-ES";
+  if (/[ãõ]|\b(não|você|obrigado|obrigada|olá|com|para|uma|isso|muito|tudo|bem|fui|feito)\b/i.test(text)) return "pt-BR";
+  if (/\b(ciao|grazie|sono|che|per|con|una|non|come|stai|buongiorno|molto|stato|fatto)\b/i.test(text)) return "it-IT";
+  if (/[ßäöüÄÖÜ]|\b(und|ist|ich|nicht|das|die|der|für|mit|hallo|danke|wie|ein|eine|wurde)\b/i.test(text)) return "de-DE";
+  if (/\b(het|een|van|niet|met|voor|hallo|dank|hoe|gaat|ben|zijn|door)\b/i.test(text)) return "nl-NL";
+  if (/[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]/.test(text)) return "pl-PL";
+  if (/[åÅ]|\b(och|att|det|är|jag|för|med|hej|tack)\b/i.test(text)) return "sv-SE";
+  if (/\b(yang|dan|tidak|untuk|dengan|saya|kamu|halo|terima kasih|apa|kabar)\b/i.test(text)) return "id-ID";
   if (
-    /[éàèêçâîôùûëï]|\b(le|la|les|un|une|et|est|sont|dans|pour|avec|que|qui|pas|bonjour|salut|merci|je|tu|nous|vous)\b/i.test(
+    /[éàèêçâîôùûëï]|\b(le|la|les|un|une|et|est|sont|dans|pour|avec|que|qui|pas|bonjour|salut|merci|je|tu|nous|vous|été|fait|par|moi)\b/i.test(
       text
     )
   ) {
     return "fr-FR";
   }
-  if (fallbackLang === "ar-MA" || fallbackLang === "fr-FR" || fallbackLang === "en-US") {
-    return fallbackLang;
+
+  // Romanized Moroccan Darija (Arabizi) detection
+  if (/\b(salam|labas|bikhir|bzaf|mzyan|wach|daba|kifach|3lach|ch7al|7it|dyal|dyali|bghit|kayn|walo|khouya|sahbi|chokran|tbarakallah|mghribi)\b/i.test(text)) {
+    return "ar-MA";
   }
-  return "en-US";
+
+  // British vs American English subtle cues
+  if (/\b(colour|favour|honour|centre|theatre|favourite|programme|maths|cheerio|brilliant|lovely|mate|blimey|whilst|realise|organise)\b/i.test(text)) {
+    return "en-GB";
+  }
+  if (/\b(the|and|is|are|was|with|for|you|hello|hey|thanks|what|how|that|this|made|by)\b/i.test(text)) {
+    return "en-US";
+  }
+
+  // Return empty string for any other language so the voice engine auto-detects natively
+  return "";
 }
 
 function formatGeminiError(err: unknown): { status: number; message: string } {
@@ -987,7 +1069,12 @@ app.use(express.json({ limit: "18mb" }));
 
     const targetLang = resolveSpeechLanguageCode(genText, accent, fallbackLang);
     const baseStyle = STYLE_PROMPTS[styleKey] || STYLE_PROMPTS.natural;
-    const accentHint = ACCENT_STYLE_HINTS[targetLang] || "";
+    const accentHint =
+      accent === "auto"
+        ? targetLang && ACCENT_STYLE_HINTS[targetLang]
+          ? `${ACCENT_STYLE_HINTS[targetLang]}, automatically matching any multilingual switches naturally`
+          : "automatically detect and speak in the exact language, regional dialect, and authentic native accent of the text seamlessly"
+        : ACCENT_STYLE_HINTS[targetLang] || "";
     const personalityHint =
       personality === "creative"
         ? "slightly poetic and imaginative"
@@ -999,9 +1086,53 @@ app.use(express.json({ limit: "18mb" }));
               ? "confident and articulate"
               : "";
 
-    const stylePrompt = [baseStyle, accentHint, personalityHint]
+    const namePronunciationHints: string[] = [
+      "pronounce every personal name authentically in its native language without dropping consonants or syllables",
+    ];
+    if (/\byahya\b|يحيى|يَحْيَى/i.test(genText)) {
+      namePronunciationHints.push(
+        "CRITICAL NAME PRONUNCIATION: pronounce 'Yahya' authentically as Arabic 'يَحْيَى' (YAH-hya, clearly voicing the crisp breathy middle Arabic 'ḥ' /ħ/ consonant between the two syllables — NEVER say 'Yaya' or drop the middle 'h')"
+      );
+    }
+    if (/\bnajma\b|نجمة|نَجْمَة/i.test(genText)) {
+      namePronunciationHints.push(
+        "pronounce 'Najma' authentically as Arabic 'نَجْمَة' (NAJ-ma, clear soft 'j' and crisp syllables)"
+      );
+    }
+    if (/\b(hamza|ahmed|mahmoud|mohamed|mohammed|hassan|hicham|hajar|hanae|houd|taha|salah)\b/i.test(genText)) {
+      namePronunciationHints.push(
+        "clearly articulate the Arabic 'h'/'ḥ' consonant in Arabic names rather than softening or dropping it"
+      );
+    }
+    if (/\b(khalid|khadija|kholoud|khawla|ghita|ghali|rachid|chaima|ayoub|youssef|soufiane|othmane|marwane|salma|imane|reda|badr|mehdi|zayd|amine|anass|ilyas|rayane|walid|karim|yassine|zakaria)\b/i.test(genText)) {
+      namePronunciationHints.push(
+        "pronounce Moroccan and Arabic names authentically with their true native vowels and consonants (e.g. crisp 'kh', 'gh', 'r', and 'j')"
+      );
+    }
+
+    const genZDetected =
+      accent === "auto" &&
+      /\b(no cap|fr fr|fr|ong|lowkey|highkey|bet|slay|cooked|aura|rizz|goated|deadass|ngl|bussin|valid|periodt|ate that|its giving|it's giving|bruh|bestie|fam|sigma|skibidi)\b/i.test(
+        genText
+      );
+    const stylePrompt = [
+      baseStyle,
+      accentHint,
+      genZDetected
+        ? "casual, effortless, upbeat young Gen Z conversational delivery with natural rhythm"
+        : "",
+      personalityHint,
+      ...namePronunciationHints,
+    ]
       .filter(Boolean)
       .join(", ");
+
+    const speechConfigEntry: Record<string, string> = {
+      voice: selectedVoice,
+    };
+    if (targetLang) {
+      speechConfigEntry.language = targetLang;
+    }
 
     let lastErr: unknown = null;
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -1022,12 +1153,7 @@ app.use(express.json({ limit: "18mb" }));
           ] as never,
           response_format: { type: "audio" } as never,
           generation_config: {
-            speech_config: [
-              {
-                language: targetLang,
-                voice: selectedVoice,
-              },
-            ],
+            speech_config: [speechConfigEntry],
           } as never,
           store: false,
         });

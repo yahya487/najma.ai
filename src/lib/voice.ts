@@ -26,8 +26,8 @@ export const GEMINI_ACCENTS: Array<{
 }> = [
   {
     id: "auto",
-    label: "Auto-Detect (Follows Reply Language)",
-    sample: "Salam! I'm Najma, speaking with a natural studio voice — going beyond the limits.",
+    label: "Auto-Detect (All Languages & Accents)",
+    sample: "Salam! I'm Najma, speaking every language and accent naturally — going beyond the limits.",
   },
   {
     id: "en-US",
@@ -225,8 +225,28 @@ export function speakWithBrowserFallback(
   utterance.rate = Math.min(1.5, Math.max(0.7, options.rate ?? 1.0));
   utterance.pitch = Math.min(1.3, Math.max(0.7, options.pitch ?? 1.0));
 
-  if (isArabic) {
+  if (/[\u3040-\u30FF]/.test(spokenText)) {
+    utterance.lang = "ja-JP";
+  } else if (/[\uAC00-\uD7AF]/.test(spokenText)) {
+    utterance.lang = "ko-KR";
+  } else if (/[\u4E00-\u9FFF]/.test(spokenText)) {
+    utterance.lang = "zh-CN";
+  } else if (/[\u0900-\u097F]/.test(spokenText)) {
+    utterance.lang = "hi-IN";
+  } else if (/[\u0400-\u04FF]/.test(spokenText)) {
+    utterance.lang = "ru-RU";
+  } else if (isArabic) {
     utterance.lang = "ar-MA";
+  } else if (/[ñ¿¡]|\b(hola|gracias|buenos|cómo|estás)\b/i.test(spokenText)) {
+    utterance.lang = "es-ES";
+  } else if (/[ãõ]|\b(não|você|obrigado|olá)\b/i.test(spokenText)) {
+    utterance.lang = "pt-BR";
+  } else if (/[ßäöüÄÖÜ]|\b(und|ist|ich|nicht|hallo|danke)\b/i.test(spokenText)) {
+    utterance.lang = "de-DE";
+  } else if (/\b(ciao|grazie|buongiorno)\b/i.test(spokenText)) {
+    utterance.lang = "it-IT";
+  } else if (/[ğüşöçıİĞÜŞÖÇ]|\b(merhaba|teşekkür)\b/i.test(spokenText)) {
+    utterance.lang = "tr-TR";
   } else if (isFrench) {
     utterance.lang = "fr-FR";
   } else {
